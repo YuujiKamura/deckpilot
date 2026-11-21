@@ -2,10 +2,10 @@ package daemon
 
 import (
 	"bufio"
-	"io"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -230,9 +230,9 @@ func (d *Daemon) handleSend(parts []string) string {
 	// "[Image filename]").
 	tailFn := func() (string, error) {
 		if w != nil {
-			return w.Client().Tail(40)
+			return w.Client().Tail(120)
 		}
-		return pipe.Tail(pipePath, 40)
+		return pipe.Tail(pipePath, 120)
 	}
 	baselineBuf, _ := tailFn()
 	baselineHash := BufHash(baselineBuf)
@@ -285,16 +285,28 @@ func (d *Daemon) handleSend(parts []string) string {
 		return fmt.Sprintf("ERR|submit enter: %v\n", errPhase2)
 	}
 
-	// Phase 3: pure buffer-hash comparison. Any divergence from preEnterHash
-	// proves Enter was accepted; 3 consecutive matches prove it was not.
-	//
-	// pollInterval=200ms × stableRepeatThreshold=3 = 600ms before we declare
-	// stuck. This window must exceed the worst-case "Enter accepted but TUI
-	// hasn't started redrawing yet" latency. Empirically Gemini CLI with a
-	// @path image payload can take ~200-400ms between Enter and the first
-	// visible spinner frame; 50ms × 3 = 150ms was too aggressive and caused
-	// false FailedStuck on valid submits. 600ms is a safe minimum.
-	result := ConfirmSubmit(tailFn, preEnterHash, 2*time.Second, 200*time.Millisecond)
+	// Codex needs evidence of both an empty composer and a response. For
+	// other terminals retain the existing legacy detection behavior.
+	result := SubmitResult{}
+	if codexScreen(baselineBuf) || isLaunchedCodex(name) {
+		enter := func() error {
+			if w != nil {
+				_, err := w.Client().SendRaw([]byte("\r"))
+				return err
+			}
+			return pipe.SendEnter(pipePath)
+		}
+		var submitErr error
+		result, submitErr = submitCodex(tailFn, enter, baselineBuf, msg, 2*time.Second, 200*time.Millisecond)
+		if submitErr != nil {
+			return fmt.Sprintf("ERR|submit retry: %v\n", submitErr)
+		}
+		if result.Status != SubmitOKCleared {
+			return fmt.Sprintf("ERR|codex_submit_not_confirmed|%s|%dms\n", result.Status, result.ElapsedMs)
+		}
+	} else {
+		result = ConfirmSubmit(tailFn, preEnterHash, 2*time.Second, 200*time.Millisecond)
+	}
 
 	d.setLastUsed(caller, name)
 
