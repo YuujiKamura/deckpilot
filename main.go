@@ -72,6 +72,11 @@ func main() {
 		cmd.Notify(os.Args[2:])
 	case "wait-idle":
 		cmd.WaitIdle(os.Args[2:])
+	case "idle-audit":
+		if err := cmd.IdleAudit(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "status":
 		cmd.Status(os.Args[2:])
 	case "cleanup":
@@ -91,6 +96,7 @@ Commands:
   show             [session] [--tail N] [--history] [--follow]  Get session buffer (detail, view-only; for approval use auto-approvals)
                    [--tab T | --tabs]             Read a background tab (index or id=t_001) / list tabs
   list                                            List active sessions (alias: ls)
+  idle-audit       [--out DIR] [--duration D] [--grace D] [--summary]  Compare idle status with agent logs
   prune            <dead-session>                 Remove tracking for a dead session (does not kill Ghostty)
   tab              new <session> | close <session> <tab>  Create or close a tab
   launch           <agent> <prompt...> [--cwd D] [--into session]  Start agent and wait for idle (use --no-wait to return early)

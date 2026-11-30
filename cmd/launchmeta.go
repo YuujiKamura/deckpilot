@@ -27,6 +27,7 @@ import (
 // operator-supplied placeholders.
 type LaunchMeta struct {
 	SessionName string    `json:"session_name"`
+	TabID       string    `json:"tab_id,omitempty"`
 	Agent       string    `json:"agent"`
 	Cwd         string    `json:"cwd"`
 	Prompt      string    `json:"prompt"`
@@ -47,6 +48,10 @@ func launchMetaPath(sessionName string) string {
 	return filepath.Join(launchMetaDir(), sanitizeFilename(sessionName)+".json")
 }
 
+func tabLaunchMetaPath(sessionName, tabID string) string {
+	return filepath.Join(launchMetaDir(), "tabs", sanitizeFilename(sessionName), sanitizeFilename(tabID)+".json")
+}
+
 // WriteLaunchMeta persists meta for sessionName. Returns an error so
 // the caller can surface partial-failure (the launch itself already
 // succeeded; failing to record metadata is a degraded outcome, not a
@@ -63,7 +68,11 @@ func WriteLaunchMeta(meta LaunchMeta) error {
 	if meta.Redacted {
 		meta.Prompt = ""
 	}
-	dir := launchMetaDir()
+	path := launchMetaPath(meta.SessionName)
+	if meta.TabID != "" {
+		path = tabLaunchMetaPath(meta.SessionName, meta.TabID)
+	}
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("launch-meta mkdir: %w", err)
 	}
@@ -71,7 +80,6 @@ func WriteLaunchMeta(meta LaunchMeta) error {
 	if err != nil {
 		return fmt.Errorf("launch-meta marshal: %w", err)
 	}
-	path := launchMetaPath(meta.SessionName)
 	// 0o600: the file may carry the prompt verbatim (when not
 	// --no-meta-prompt) plus cwd / agent tied to the operator's
 	// session. POSIX hosts get the obvious narrowing; on NTFS this

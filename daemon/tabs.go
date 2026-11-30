@@ -162,6 +162,11 @@ func otherTabRunning(r tabReader) bool {
 // own goroutine (list, revival checks).
 type oneShotTabs struct{ path string }
 
+// AuditTabs reads tab states when LIST omitted them, including single-tab windows.
+func AuditTabs(path string) ([]tabInfo, error) {
+	return readTabStates(oneShotTabs{path: path})
+}
+
 func (o oneShotTabs) ListTabs() (string, error) { return pipe.ListTabs(o.path) }
 func (o oneShotTabs) TailTab(lines int, tab string) (string, error) {
 	return pipe.TailTab(o.path, lines, tab)
