@@ -62,13 +62,20 @@ func (d *Daemon) handleTab(parts []string) string {
 	command := "NEW_TAB"
 	closedID := ""
 	if action == "close" {
-		if len(parts) != 4 || !pipe.ValidTab(parts[3]) {
+		if len(parts) != 4 {
 			return "ERR|invalid tab\n"
+		}
+		selector, display := splitTabSelector(parts[3])
+		if !pipe.ValidTab(selector) {
+			return "ERR|invalid tab\n"
+		}
+		if err := checkDisplayTabSupport(path, display); err != nil {
+			return "ERR|" + sanitizeErr(err) + "\n"
 		}
 		if len(before) <= 1 {
 			return "ERR|cannot close the last tab\n"
 		}
-		target, found := resolveTabIndex(before, parts[3])
+		target, found := resolveTabIndex(before, selector)
 		if !found {
 			return "ERR|tab not found\n"
 		}
@@ -77,9 +84,9 @@ func (d *Daemon) handleTab(parts []string) string {
 	} else if action != "new" && action != "new-safe" {
 		return "ERR|unknown tab action\n"
 	}
-	resp, err := pipe.SendRecv(path, command)
+	resp, err := pipe.SendRecvOnce(path, command)
 	if err != nil {
-		return fmt.Sprintf("ERR|control: %s\n", sanitizeErr(err))
+		return fmt.Sprintf("ERR|control outcome unknown; inspect tabs: %s\n", sanitizeErr(err))
 	}
 	fields := strings.Split(strings.TrimSpace(resp), "|")
 	op := strings.Split(command, "|")[0]
@@ -87,7 +94,8 @@ func (d *Daemon) handleTab(parts []string) string {
 		return fmt.Sprintf("ERR|unexpected control reply: %s\n", sanitizeErr(fmt.Errorf("%s", resp)))
 	}
 	var after []tabInfo
-	for i := 0; i < 20; i++ {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
 		raw, err = d.listTabs(name, path)
 		if err == nil {
 			after, err = checkedTabs(raw)

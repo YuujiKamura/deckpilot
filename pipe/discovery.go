@@ -33,6 +33,17 @@ type Session struct {
 // PRIMARY: Process scan (reliable for running ghostty.exe)
 // FALLBACK: Session files (for persisted metadata)
 func Discover() ([]Session, error) {
+	// A scoped daemon must never fall back to scanning other windows.
+	if raw, scoped := os.LookupEnv("DECKPILOT_GHOSTTY_PID"); scoped {
+		pid, err := strconv.Atoi(raw)
+		if err != nil || pid <= 0 {
+			return nil, fmt.Errorf("DECKPILOT_GHOSTTY_PID must be a positive PID")
+		}
+		if s, ok := probePID(pid); ok {
+			return []Session{s}, nil
+		}
+		return nil, nil
+	}
 	sessions, _ := discoverFromProcesses()
 	if len(sessions) > 0 {
 		return sessions, nil

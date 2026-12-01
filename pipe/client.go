@@ -44,6 +44,10 @@ func (c *Client) Close() error {
 
 // SendRecv performs a named pipe exchange, reusing the connection if possible.
 func (c *Client) SendRecv(message string) (string, error) {
+	return c.sendRecv(message, 2)
+}
+
+func (c *Client) sendRecv(message string, attempts int) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -51,8 +55,8 @@ func (c *Client) SendRecv(message string) (string, error) {
 		message += "\n"
 	}
 
-	// Try up to 2 times (initial + one reconnect)
-	for i := 0; i < 2; i++ {
+	var lastErr error
+	for i := 0; i < attempts; i++ {
 		if c.conn == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 			conn, err := winio.DialPipeContext(ctx, c.pipePath)
@@ -65,7 +69,7 @@ func (c *Client) SendRecv(message string) (string, error) {
 
 		c.conn.SetDeadline(time.Now().Add(readDeadline))
 		if _, err := c.conn.Write([]byte(message)); err != nil {
-			// Write failed, close and retry once
+			lastErr = fmt.Errorf("write %s: %w", c.pipePath, err)
 			c.conn.Close()
 			c.conn = nil
 			continue
@@ -75,7 +79,7 @@ func (c *Client) SendRecv(message string) (string, error) {
 		tmp := make([]byte, 65536)
 		n, err := c.conn.Read(tmp)
 		if err != nil {
-			// Read failed, close and retry once
+			lastErr = fmt.Errorf("read %s: %w", c.pipePath, err)
 			c.conn.Close()
 			c.conn = nil
 			continue
@@ -106,7 +110,7 @@ func (c *Client) SendRecv(message string) (string, error) {
 		return resp, nil
 	}
 
-	return "", fmt.Errorf("persistent sendrecv failed after retry")
+	return "", lastErr
 }
 
 // hasBodyAfterHeader reports whether a reply is "<header>\n<text>" whose text
@@ -123,6 +127,14 @@ func SendRecv(pipePath, message string) (string, error) {
 	client := NewClient(pipePath)
 	defer client.Close()
 	return client.SendRecv(message)
+}
+
+// SendRecvOnce issues a single exchange for operations that cannot safely be
+// replayed. A dropped reply does not establish that Ghostty skipped the action.
+func SendRecvOnce(pipePath, message string) (string, error) {
+	client := NewClient(pipePath)
+	defer client.Close()
+	return client.sendRecv(message, 1)
 }
 
 // SendKeys sends base64-encoded keystrokes via the INPUT command.

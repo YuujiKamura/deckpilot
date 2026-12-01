@@ -18,12 +18,16 @@ func tabCommand(args []string) error {
 	if len(args) < 2 || (args[0] == "new" && len(args) != 2) || (args[0] == "close" && len(args) != 3) || (args[0] != "new" && args[0] != "close") {
 		return fmt.Errorf("usage: deckpilot tab new <session> | tab close <session> <tab>")
 	}
-	if err := daemon.EnsureRunning(); err != nil {
-		return err
-	}
 	tab := ""
 	if len(args) == 3 {
-		tab = args[2]
+		var ok bool
+		tab, ok = cliTabSelector(args[2])
+		if !ok {
+			return fmt.Errorf("invalid tab selector %q", args[2])
+		}
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
 	}
 	out, err := daemon.DaemonTab(args[1], args[0], tab)
 	if err != nil {

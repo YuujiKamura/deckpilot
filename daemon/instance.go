@@ -22,8 +22,8 @@ import (
 //   - its own idle hooks and notification inbox, so a hook registered on
 //     one daemon never fires twice.
 //
-// Both instances still read the shared launch metadata under ~/.deckpilot,
-// which is how they recognise the same sessions.
+// Instances with the same state root read shared launch metadata, which is
+// how they recognise the same sessions. DECKPILOT_HOME overrides that root.
 const instanceEnv = "DECKPILOT_INSTANCE"
 
 var instanceNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -52,16 +52,21 @@ func InstanceInvalid() (string, bool) {
 // inbox) lives: ~/.deckpilot for the default instance,
 // ~/.deckpilot/instances/<name> otherwise.
 func instanceStateDir() string {
-	root := ""
-	if home, err := daemonUserHome(); err == nil {
-		root = filepath.Join(home, ".deckpilot")
-	} else {
-		root = filepath.Join(os.TempDir(), "deckpilot")
-	}
+	root := daemonStateRoot()
 	if inst := Instance(); inst != "" {
 		return filepath.Join(root, "instances", inst)
 	}
 	return root
+}
+
+func daemonStateRoot() string {
+	if root := strings.TrimSpace(os.Getenv("DECKPILOT_HOME")); root != "" {
+		return root
+	}
+	if home, err := daemonUserHome(); err == nil {
+		return filepath.Join(home, ".deckpilot")
+	}
+	return filepath.Join(os.TempDir(), "deckpilot")
 }
 
 // instanceLogName is the daemon log file name in %TEMP%.

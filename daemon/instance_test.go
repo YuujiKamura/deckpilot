@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestInstanceStateUsesOverriddenHome(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DECKPILOT_HOME", root)
+	t.Setenv("DECKPILOT_INSTANCE", "isolated")
+	if got := daemonStateRoot(); got != root {
+		t.Errorf("launch metadata root = %q, want %q", got, root)
+	}
+	want := filepath.Join(root, "instances", "isolated", "idle-hooks")
+	if got := idleHooksDir(); got != want {
+		t.Errorf("idle hooks directory = %q, want %q", got, want)
+	}
+}
+
 // Every DECKPILOT_INSTANCE value x DECKPILOT_PIPE_SUFFIX / mutex-suffix
 // presence, checked on every name the instance switches.
 func TestInstanceSwitchesEveryName(t *testing.T) {

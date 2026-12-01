@@ -166,6 +166,20 @@ func TestListTabsRejectsUnexpectedReply(t *testing.T) {
 	}
 }
 
+func TestTabControlDoesNotReplayAfterMissingReply(t *testing.T) {
+	rec := &recorder{}
+	path := fakeSession(t, func(req string) string {
+		rec.add(req)
+		return ""
+	})
+	if _, err := SendRecvOnce(path, "NEW_TAB"); err == nil {
+		t.Fatal("wanted error after the server closed without a reply")
+	}
+	if got := rec.all(); len(got) != 1 || got[0] != "NEW_TAB" {
+		t.Fatalf("requests = %q, want exactly one NEW_TAB", got)
+	}
+}
+
 func itoa(i int) string {
 	if i == 0 {
 		return "0"

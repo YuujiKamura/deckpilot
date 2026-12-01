@@ -80,6 +80,8 @@ func TestParseSendArgs(t *testing.T) {
 		{[]string{"s", "--tab=1", "hi"}, "s", "1", "hi", false},
 		{[]string{"s", "--tab", "id=t_001", "hi"}, "s", "id=t_001", "hi", false},
 		{[]string{"s", "--tab", "006", "hi"}, "s", "display=t_006", "hi", false},
+		{[]string{"s", "--tab", "display=t_006", "hi"}, "s", "display=t_006", "hi", false},
+		{[]string{"s", "--tab", "display=", "hi"}, "", "", "", true},
 		{[]string{"s", "--tab=t_006", "hi"}, "s", "id=t_006", "hi", false},
 		{[]string{"s", "--tab", "6", "hi"}, "s", "6", "hi", false},
 		{[]string{"s", "--tab", "100", "hi"}, "s", "100", "hi", false},

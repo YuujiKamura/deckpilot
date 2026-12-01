@@ -30,11 +30,7 @@ func isLaunchedAgentAtShellPrompt(session, buffer string) bool {
 }
 
 func hasLaunchMetadata(session string) bool {
-	home, err := daemonUserHome()
-	if err != nil {
-		home = os.TempDir()
-	}
-	path := filepath.Join(home, ".deckpilot", "launch-meta", strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(session)+".json")
+	path := filepath.Join(daemonStateRoot(), "launch-meta", strings.NewReplacer("/", "_", "\\", "_", ":", "_").Replace(session)+".json")
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return false

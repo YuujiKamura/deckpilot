@@ -1,16 +1,15 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/YuujiKamura/deckpilot/daemon"
 )
 
 var deckpilotExe string
@@ -39,11 +38,15 @@ func findGo() string {
 }
 
 func TestMain(m *testing.M) {
+	os.Exit(runCLITests(m))
+}
+
+func runCLITests(m *testing.M) int {
 	// Build deckpilot.exe into a temp directory
 	tmp, err := os.MkdirTemp("", "deckpilot-e2e-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "tmpdir: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	defer os.RemoveAll(tmp)
 
@@ -55,115 +58,20 @@ func TestMain(m *testing.M) {
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "build failed: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
-	os.Exit(m.Run())
-}
-
-// e2eSession holds the state of a test-dedicated Ghostty session.
-type e2eSession struct {
-	name string // session name returned by launch
-	pid  int    // Ghostty PID for cleanup
-}
-
-// launchTestSession starts a new Ghostty+claude session via "deckpilot launch".
-func launchTestSession(t *testing.T, prompt string) *e2eSession {
-	t.Helper()
-
-	cmd := exec.Command(deckpilotExe, "launch", "claude", prompt, "--no-wait")
-	cmd.Dir = projectDir()
-
-	out, err := cmd.Output()
-	if err != nil {
-		stderr := ""
-		if ee, ok := err.(*exec.ExitError); ok {
-			stderr = string(ee.Stderr)
-		}
-		t.Skipf("launch failed: %v\nstderr: %s", err, stderr)
-		return nil
+	instance := filepath.Base(tmp)
+	_ = os.Setenv("DECKPILOT_INSTANCE", instance)
+	_ = os.Setenv("DECKPILOT_PIPE_SUFFIX", instance)
+	_ = os.Setenv("DECKPILOT_SINGLETON_MUTEX_SUFFIX", instance)
+	_ = os.Setenv("DECKPILOT_HOME", tmp)
+	_ = os.Setenv("DECKPILOT_GHOSTTY_PID", "0")
+	code := m.Run()
+	if _, err := daemon.RunningDaemonVersion(); err == nil {
+		_ = exec.Command(deckpilotExe, "shutdown").Run()
 	}
-
-	sessionName := strings.TrimSpace(string(out))
-	if sessionName == "" {
-		t.Fatal("launch returned empty session name")
-	}
-
-	pid := findGhosttyPID(t, sessionName)
-	t.Logf("launched test session: name=%s pid=%d", sessionName, pid)
-	return &e2eSession{name: sessionName, pid: pid}
-}
-
-func findGhosttyPID(t *testing.T, sessionName string) int {
-	t.Helper()
-	out, err := exec.Command(deckpilotExe, "list", "--json").Output()
-	if err != nil {
-		t.Logf("deckpilot list failed: %v", err)
-		return 0
-	}
-
-	var sessions []struct {
-		Name string `json:"name"`
-		PID  int    `json:"pid"`
-	}
-	if err := json.Unmarshal(out, &sessions); err != nil {
-		t.Logf("json unmarshal failed: %v", err)
-		return 0
-	}
-
-	for _, s := range sessions {
-		if s.Name == sessionName {
-			return s.PID
-		}
-	}
-	return 0
-}
-
-func (s *e2eSession) cleanup(t *testing.T) {
-	t.Helper()
-	if s == nil || s.pid <= 0 {
-		return
-	}
-	t.Logf("cleaning up: killing ghostty PID %d", s.pid)
-	cmd := exec.Command("taskkill", "/PID", strconv.Itoa(s.pid), "/F")
-	_ = cmd.Run()
-}
-
-var sharedSession *e2eSession
-var sharedSessionSetup bool
-
-func getOrCreateSharedSession(t *testing.T) *e2eSession {
-	t.Helper()
-	if sharedSessionSetup {
-		if sharedSession == nil {
-			t.Skip("shared session not available")
-		}
-		return sharedSession
-	}
-	sharedSessionSetup = true
-	sharedSession = launchTestSession(t, "echo ready")
-	return sharedSession
-}
-
-func TestSendAndShow(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping E2E test in short mode")
-	}
-	sess := getOrCreateSharedSession(t)
-	marker := "deckpilot_e2e_test_ok"
-	sendCmd := exec.Command(deckpilotExe, "send", sess.name, "echo "+marker)
-	if out, err := sendCmd.CombinedOutput(); err != nil {
-		t.Fatalf("send failed: %v\n%s", err, out)
-	}
-	time.Sleep(5 * time.Second)
-	showCmd := exec.Command(deckpilotExe, "show", sess.name)
-	showOut, err := showCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("show failed: %v\n%s", err, showOut)
-	}
-	if !strings.Contains(string(showOut), marker) {
-		t.Errorf("buffer does not contain %q\ngot:\n%s", marker, showOut)
-	}
+	return code
 }
 
 func TestDeletedCommands(t *testing.T) {
@@ -360,12 +268,5 @@ func TestHelpLists(t *testing.T) {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("help output missing %q:\n%s", want, out)
 		}
-	}
-}
-
-func TestCleanup(t *testing.T) {
-	if sharedSession != nil {
-		sharedSession.cleanup(t)
-		sharedSession = nil
 	}
 }

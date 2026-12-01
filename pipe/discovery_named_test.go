@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+func TestScopedDiscoveryRejectsInvalidPID(t *testing.T) {
+	t.Setenv("DECKPILOT_GHOSTTY_PID", "0")
+	if sessions, err := Discover(); err == nil || len(sessions) != 0 {
+		t.Fatalf("Discover() with invalid scope = %v, %v", sessions, err)
+	}
+}
+
 // A Ghostty process started with GHOSTTY_SESSION_NAME serves a pipe named
 // after that session. sessionFromPIDFile finds it from the session file,
 // across: session name (custom / default form) x runtime folder x the file
