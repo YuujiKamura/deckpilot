@@ -47,6 +47,7 @@ type pipeResult struct {
 // Watcher monitors a single Ghostty session. All pipe I/O for this session
 // goes through the watcher's single goroutine to avoid contention.
 type Watcher struct {
+	daemon      *Daemon
 	mu          sync.Mutex
 	name        string
 	pid         int
@@ -174,6 +175,12 @@ func (w *Watcher) handleRequest(req pipeRequest) {
 	var res pipeResult
 	switch req.kind {
 	case "sendkeys":
+		if w.daemon != nil {
+			if err := w.daemon.requireSingleTab(w.name, w.pipePath); err != nil {
+				req.result <- pipeResult{err: err}
+				return
+			}
+		}
 		prevStatus := w.Status()
 		// Send text via INPUT
 		cmdID, err := w.client.SendKeys(req.payload)

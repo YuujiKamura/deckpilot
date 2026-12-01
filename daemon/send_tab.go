@@ -46,7 +46,7 @@ func (d *Daemon) handleSendTab(parts []string) string {
 	if err := checkDisplayTabSupport(pipePath, display); err != nil {
 		return fmt.Sprintf("ERR|%s\n", err)
 	}
-	list, err := pipe.ListTabs(pipePath)
+	list, err := d.listTabs(name, pipePath)
 	if err != nil {
 		return fmt.Sprintf("ERR|tabs: %s\n", sanitizeErr(err))
 	}
@@ -59,7 +59,7 @@ func (d *Daemon) handleSendTab(parts []string) string {
 	}
 	if !target.Active && !pipe.HasFeature(pipePath, pipe.InputTabRoutingFeature) {
 		return fmt.Sprintf("ERR|%s's Ghostty types every input into the active tab, and tab %s is not active; "+
-			"switch to that tab and send without --tab, or reopen the window on a Ghostty that routes input by tab\n", name, tab)
+			"switch to that tab and retry with --tab, or reopen the window on a Ghostty that routes input by tab\n", name, tab)
 	}
 	idx := strconv.Itoa(target.Index)
 	routingTarget := idx

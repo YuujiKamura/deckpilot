@@ -357,12 +357,12 @@ func TestWindowRunsSomethingAgainCartesian(t *testing.T) {
 			}
 			win := newFakeWindow(t, 0, screens...)
 			want := activeState != "shell" || (other != "none" && other != "shell")
-			if got := windowRunsSomethingAgain("launched", win.path); got != want {
+			if got := (&Daemon{}).windowRunsSomethingAgain("launched", win.path); got != want {
 				t.Errorf("active=%s other=%s: got %v, want %v", activeState, other, got, want)
 			}
 		}
 	}
-	if windowRunsSomethingAgain("launched", `\\.\pipe\deckpilot-test-no-such-window`) {
+	if (&Daemon{}).windowRunsSomethingAgain("launched", `\\.\pipe\deckpilot-test-no-such-window`) {
 		t.Error("unreachable window must not be revived")
 	}
 }
@@ -380,7 +380,7 @@ func TestAddTabs(t *testing.T) {
 		{Name: "gone", PipePath: `\\.\pipe\deckpilot-test-gone`},
 		{Name: "nopipe"},
 	}
-	addTabs(infos)
+	(&Daemon{}).addTabs(infos)
 	got := map[string][]tabInfo{}
 	for _, s := range infos {
 		got[s.Name] = s.Tabs

@@ -37,6 +37,7 @@ func IPCPipePath() string {
 
 // Daemon manages Ghostty sessions and handles IPC from the CLI.
 type Daemon struct {
+	tabLog      *tabListLog
 	mu          sync.Mutex
 	sessions    map[string]string   // session name -> pipe path
 	wsURLs      map[string]string   // session name -> WebSocket URL (for web sessions)
@@ -139,6 +140,15 @@ func (d *Daemon) Run() error {
 		Compress:   true,
 	})
 	log.Printf("=== daemon started pid=%d ===", os.Getpid())
+	tabsLog := &lumberjack.Logger{
+		Filename:   strings.TrimSuffix(logPath, ".log") + "-tabs.jsonl",
+		MaxSize:    10,
+		MaxBackups: 3,
+		MaxAge:     7,
+		Compress:   true,
+	}
+	defer tabsLog.Close()
+	d.tabLog = &tabListLog{out: tabsLog, previous: make(map[string]map[string]struct{})}
 
 	// 3. Start background discovery and refresh loop.
 	// Using a channel to feed discovered sessions avoids blocking startup.
@@ -264,6 +274,7 @@ func (d *Daemon) addSession(name, pipePath, wsURL, sessionFile string, pid int, 
 			d.onNotify(n)
 		}
 	})
+	w.daemon = d
 	d.watchers[name] = w
 	go w.Run(context.Background())
 	log.Printf("daemon: added session %q -> %s", name, pipePath)
@@ -411,7 +422,7 @@ func (d *Daemon) refreshSessions() {
 	d.mu.Unlock()
 
 	for name, pipePath := range exited {
-		if pipePath != "" && windowRunsSomethingAgain(name, pipePath) {
+		if pipePath != "" && d.windowRunsSomethingAgain(name, pipePath) {
 			toRevive = append(toRevive, name)
 		}
 	}

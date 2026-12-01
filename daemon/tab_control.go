@@ -51,7 +51,7 @@ func (d *Daemon) handleTab(parts []string) string {
 	if action == "new-safe" && !pipe.HasFeature(path, pipe.InputTabRoutingFeature) {
 		return "ERR|Ghostty lacks input_tab_routing\n"
 	}
-	raw, err := pipe.ListTabs(path)
+	raw, err := d.listTabs(name, path)
 	if err != nil {
 		return fmt.Sprintf("ERR|tabs: %s\n", sanitizeErr(err))
 	}
@@ -88,7 +88,7 @@ func (d *Daemon) handleTab(parts []string) string {
 	}
 	var after []tabInfo
 	for i := 0; i < 20; i++ {
-		raw, err = pipe.ListTabs(path)
+		raw, err = d.listTabs(name, path)
 		if err == nil {
 			after, err = checkedTabs(raw)
 		}

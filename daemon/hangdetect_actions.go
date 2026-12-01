@@ -157,6 +157,9 @@ func ActionSendCtrlC(d *Daemon) HangAction {
 		if !ok || pipePath == "" {
 			return fmt.Errorf("ActionSendCtrlC: no pipe for session %q", info.SessionName)
 		}
+		if err := d.requireSingleTab(info.SessionName, pipePath); err != nil {
+			return err
+		}
 		if _, err := pipe.SendRaw(pipePath, []byte{0x03}); err != nil {
 			return fmt.Errorf("ActionSendCtrlC: send: %w", err)
 		}

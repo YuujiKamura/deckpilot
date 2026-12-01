@@ -116,6 +116,9 @@ func (d *Daemon) handleSendRaw(parts []string) string {
 	if !ok || pipePath == "" {
 		return fmt.Sprintf("ERR|no pipe for session %q\n", name)
 	}
+	if err := d.requireSingleTab(name, pipePath); err != nil {
+		return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
+	}
 	if _, err := pipe.SendRaw(pipePath, data); err != nil {
 		return fmt.Sprintf("ERR|send raw: %v\n", err)
 	}
@@ -209,6 +212,10 @@ func (d *Daemon) handleSend(parts []string) string {
 		} else {
 			w = nil // don't use dead watcher for Client() access
 		}
+	}
+
+	if err := d.requireSingleTab(name, pipePath); err != nil {
+		return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
 	}
 
 	// Empty message = just send Enter directly
@@ -342,7 +349,7 @@ func (d *Daemon) handleList() string {
 	d.refreshSessions()
 
 	infos := d.listSessions()
-	addTabs(infos)
+	d.addTabs(infos)
 	b, err := json.Marshal(infos)
 	if err != nil {
 		return fmt.Sprintf("ERR|json: %v\n", err)
@@ -525,7 +532,7 @@ func (d *Daemon) showTab(name, caller, mode, tab string) string {
 		}
 		// The terminal answers an unknown tab with the active tab's text, which
 		// would show the wrong worker under the requested tab's name.
-		list, err := pipe.ListTabs(pipePath)
+		list, err := d.listTabs(name, pipePath)
 		if err != nil {
 			return fmt.Sprintf("ERR|tabs: %s\n", sanitizeErr(err))
 		}
@@ -538,7 +545,7 @@ func (d *Daemon) showTab(name, caller, mode, tab string) string {
 	var err error
 	switch mode {
 	case "tabs":
-		content, err = pipe.ListTabs(pipePath)
+		content, err = d.listTabs(name, pipePath)
 		status = "live tabs"
 	case "history":
 		content, err = pipe.HistoryTab(pipePath, target)

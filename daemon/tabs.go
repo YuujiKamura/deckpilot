@@ -36,6 +36,7 @@ type tabInfo struct {
 	Index  int    `json:"index"`
 	ID     string `json:"id"`
 	Pwd    string `json:"pwd,omitempty"`
+	PID    int    `json:"-"`
 	Active bool   `json:"active"`
 	// State: "shell" (back at a command prompt), "working" (an agent's
 	// progress spinner is on screen), "open" (something else is running,
@@ -71,6 +72,9 @@ func parseTabList(raw string) []tabInfo {
 			for _, kv := range f[3:] {
 				if v, ok := strings.CutPrefix(kv, "pwd="); ok {
 					t.Pwd = v
+				}
+				if v, ok := strings.CutPrefix(kv, "pid="); ok {
+					t.PID, _ = strconv.Atoi(v)
 				}
 			}
 			tabs = append(tabs, t)
@@ -138,7 +142,10 @@ func otherTabRunning(r tabReader) bool {
 	if err != nil {
 		return pipe.IsBusy(err.Error())
 	}
-	tabs := parseTabList(raw)
+	return anotherTabHasWork(r, parseTabList(raw))
+}
+
+func anotherTabHasWork(r tabReader, tabs []tabInfo) bool {
 	if len(tabs) < 2 {
 		return false
 	}
@@ -160,9 +167,12 @@ func otherTabRunning(r tabReader) bool {
 // oneShotTabs reads other tabs through fresh connections, with the BUSY
 // retry of the pipe package's one-shot helpers. Used outside the watcher's
 // own goroutine (list, revival checks).
-type oneShotTabs struct{ path string }
+type oneShotTabs struct {
+	d          *Daemon
+	name, path string
+}
 
-func (o oneShotTabs) ListTabs() (string, error) { return pipe.ListTabs(o.path) }
+func (o oneShotTabs) ListTabs() (string, error) { return o.d.listTabs(o.name, o.path) }
 func (o oneShotTabs) TailTab(lines int, tab string) (string, error) {
 	return pipe.TailTab(o.path, lines, tab)
 }
@@ -191,6 +201,9 @@ func (w *Watcher) anotherTabRunning() bool {
 	if !w.tabCheck.at.IsZero() && time.Since(w.tabCheck.at) < tabCheckInterval {
 		return w.tabCheck.running
 	}
+	if w.daemon != nil {
+		r = loggedTabReader{tabReader: r, d: w.daemon, name: w.name, path: w.pipePath}
+	}
 	w.tabCheck.running = otherTabRunning(r)
 	w.tabCheck.at = time.Now()
 	return w.tabCheck.running
@@ -204,7 +217,7 @@ const agentExitedReason = "agent exited and returned to the command prompt"
 // now has something running: its active tab left the shell prompt, or
 // another tab is not at a prompt. Read errors answer false (the window stays
 // as it is).
-func windowRunsSomethingAgain(name, pipePath string) bool {
+func (d *Daemon) windowRunsSomethingAgain(name, pipePath string) bool {
 	screen, err := pipe.Tail(pipePath, tabTailLines)
 	if err != nil {
 		return false
@@ -212,16 +225,14 @@ func windowRunsSomethingAgain(name, pipePath string) bool {
 	if !isLaunchedAgentAtShellPrompt(name, screen) {
 		return true
 	}
-	raw, err := pipe.ListTabs(pipePath)
-	if err != nil || len(parseTabList(raw)) < 2 {
-		return false
-	}
-	return otherTabRunning(oneShotTabs{path: pipePath})
+	r := oneShotTabs{d: d, name: name, path: pipePath}
+	raw, err := r.ListTabs()
+	return err == nil && anotherTabHasWork(r, parseTabList(raw))
 }
 
 // addTabs fills Tabs for every pipe session whose window has more than one
 // tab. Windows are read in parallel so one slow window does not add up.
-func addTabs(infos []sessionInfo) {
+func (d *Daemon) addTabs(infos []sessionInfo) {
 	var wg sync.WaitGroup
 	for i := range infos {
 		if infos[i].PipePath == "" || infos[i].WsURL != "" {
@@ -230,7 +241,7 @@ func addTabs(infos []sessionInfo) {
 		wg.Add(1)
 		go func(s *sessionInfo) {
 			defer wg.Done()
-			tabs, err := readTabStates(oneShotTabs{path: s.PipePath})
+			tabs, err := readTabStates(oneShotTabs{d: d, name: s.Name, path: s.PipePath})
 			if err == nil && len(tabs) > 1 {
 				s.Tabs = tabs
 			}

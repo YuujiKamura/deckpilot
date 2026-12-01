@@ -23,6 +23,7 @@ type typingWindow struct {
 	routes bool
 	mu     sync.Mutex
 	active int
+	single bool
 	line   [2]string   // text typed but not submitted, per tab
 	log    [2][]string // submitted lines, per tab
 	writes [2][]string // raw bytes delivered, per tab
@@ -68,6 +69,10 @@ func (f *typingWindow) reply(req string) string {
 	p := strings.Split(req, "|")
 	switch p[0] {
 	case "LIST_TABS":
+		if f.single {
+			return "LIST_TABS|1|0\nTAB|0|t_000||pwd=C:\\a\n"
+		}
+
 		return fmt.Sprintf("LIST_TABS|2|%d\nTAB|0|t_000||pwd=C:\\a\nTAB|1|t_001||pwd=C:\\b\n", f.active)
 	case "CAPABILITIES":
 		feat := ""
