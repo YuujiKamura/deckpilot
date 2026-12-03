@@ -1,0 +1,615 @@
+package cmd
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/YuujiKamura/deckpilot/daemon"
+)
+
+// Role dispatches `deckpilot role <subcommand> ...`.
+func Role(args []string) {
+	if len(args) == 0 {
+		printRoleHelp()
+		return
+	}
+	var err error
+	switch args[0] {
+	case "set":
+		err = roleSet(args[1:])
+	case "list", "ls":
+		err = roleList(args[1:])
+	case "show", "get":
+		err = roleShow(args[1:])
+	case "bind":
+		err = roleBind(args[1:])
+	case "pause":
+		err = rolePause(args[1:])
+	case "resume":
+		err = roleResume(args[1:])
+	case "remove", "rm":
+		err = roleRemove(args[1:])
+	case "knock":
+		err = roleKnock(args[1:])
+	case "help", "-h", "--help":
+		printRoleHelp()
+		return
+	default:
+		err = fmt.Errorf("unknown subcommand %q (run 'deckpilot role help')", args[0])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "role:", err)
+		os.Exit(1)
+	}
+}
+
+func printRoleHelp() {
+	fmt.Print(`Usage: deckpilot role <subcommand> [options]
+
+Subcommands:
+  set <name> [flags]       Create or update a role
+      --session <S>        Bind to session name
+      --tab <T>            Bind to tab selector (index or id=...)
+      --interval <DUR>     Periodic knock interval (e.g. 30m, 1h, 7d, 0 for manual)
+      --gate <CMD>         Shell command that must exit 0 before knocking
+      --gate-timeout <DUR> Timeout for gate command (e.g. 15s, 1m)
+      --prompt <MSG>       Knock prompt text (supports {{gate_output}})
+      --max-knocks <N>     Max knocks before recycle_needed hint (0 = unlimited)
+      --cwd <DIR>          Working directory for gate command / role metadata
+      --agent <CMD>        Agent command metadata
+      --desc <TEXT>        Human-readable description
+      --paused             Create/update role in paused state (default: enabled)
+      --json               Output saved role as JSON
+  list [--json]            List all configured roles
+  show <name> [--json]     Show detailed state of a role
+  bind <name> --session <S> [--tab <T>] [--json]
+                           Rebind a role to a session/tab
+  pause <name>             Pause periodic knocks for a role
+  resume <name>            Resume periodic knocks for a role
+  remove <name>            Remove a role
+  knock <name> [--force] [--json]
+                           Evaluate and knock a role immediately
+  help                     Show this help message
+`)
+}
+
+// parseRoleDuration parses a duration string into whole seconds.
+// Supports "0", Go durations ("30s", "15m", "2h"), and day suffix ("7d").
+func parseRoleDuration(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, fmt.Errorf("duration must not be empty")
+	}
+	if s == "0" {
+		return 0, nil
+	}
+	if strings.HasSuffix(s, "d") {
+		numStr := strings.TrimSuffix(s, "d")
+		days, err := strconv.ParseFloat(numStr, 64)
+		if err != nil || math.IsNaN(days) || math.IsInf(days, 0) {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		if days < 0 {
+			return 0, fmt.Errorf("duration must not be negative: %q", s)
+		}
+		sec := int(math.Round(days * 86400))
+		if days > 0 && sec == 0 {
+			return 0, fmt.Errorf("duration must be 0 or at least 1s: %q", s)
+		}
+		return sec, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid duration %q: %w", s, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("duration must not be negative: %q", s)
+	}
+	if d > 0 && d < time.Second {
+		return 0, fmt.Errorf("duration must be 0 or at least 1s: %q", s)
+	}
+	return int(d / time.Second), nil
+}
+
+func formatRoleDuration(sec int) string {
+	if sec <= 0 {
+		return "manual"
+	}
+	if sec%86400 == 0 {
+		return fmt.Sprintf("%dd", sec/86400)
+	}
+	if sec%3600 == 0 {
+		return fmt.Sprintf("%dh", sec/3600)
+	}
+	if sec%60 == 0 {
+		return fmt.Sprintf("%dm", sec/60)
+	}
+	return (time.Duration(sec) * time.Second).String()
+}
+
+// parseRoleSetArgs parses arguments for `deckpilot role set <name> [flags]`.
+func parseRoleSetArgs(args []string) (daemon.Role, bool, error) {
+	role := daemon.Role{
+		Enabled: true,
+	}
+	asJSON := false
+	nameSet := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			if nameSet {
+				return daemon.Role{}, false, fmt.Errorf("unexpected extra argument %q", arg)
+			}
+			role.Name = arg
+			nameSet = true
+			continue
+		}
+
+		flagName := arg
+		flagVal := ""
+		hasInline := false
+		if eq := strings.IndexByte(arg, '='); eq != -1 {
+			flagName = arg[:eq]
+			flagVal = arg[eq+1:]
+			hasInline = true
+		}
+
+		nextVal := func() (string, error) {
+			if hasInline {
+				return flagVal, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("flag %s requires a value", flagName)
+			}
+			i++
+			return args[i], nil
+		}
+
+		switch flagName {
+		case "--session":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.Session = v
+		case "--tab":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.Tab = v
+		case "--interval":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			sec, err := parseRoleDuration(v)
+			if err != nil {
+				return daemon.Role{}, false, fmt.Errorf("--interval: %w", err)
+			}
+			role.IntervalSec = sec
+		case "--gate":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.GateCmd = v
+		case "--gate-timeout":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			sec, err := parseRoleDuration(v)
+			if err != nil {
+				return daemon.Role{}, false, fmt.Errorf("--gate-timeout: %w", err)
+			}
+			role.GateTimeoutSec = sec
+		case "--prompt":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.KnockPrompt = v
+		case "--max-knocks":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return daemon.Role{}, false, fmt.Errorf("--max-knocks must be a non-negative integer, got %q", v)
+			}
+			role.MaxKnocks = n
+		case "--cwd":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.WorkDir = v
+		case "--agent":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.AgentCmd = v
+		case "--desc":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.Description = v
+		case "--paused":
+			if hasInline {
+				b, err := strconv.ParseBool(flagVal)
+				if err != nil {
+					return daemon.Role{}, false, fmt.Errorf("--paused: %w", err)
+				}
+				role.Enabled = !b
+			} else {
+				role.Enabled = false
+			}
+		case "--json":
+			if hasInline {
+				b, err := strconv.ParseBool(flagVal)
+				if err != nil {
+					return daemon.Role{}, false, fmt.Errorf("--json: %w", err)
+				}
+				asJSON = b
+			} else {
+				asJSON = true
+			}
+		default:
+			return daemon.Role{}, false, fmt.Errorf("unknown flag %q", flagName)
+		}
+	}
+
+	if !nameSet {
+		return daemon.Role{}, false, fmt.Errorf("usage: deckpilot role set <name> [flags]")
+	}
+	if err := daemon.ValidateRoleName(role.Name); err != nil {
+		return daemon.Role{}, false, err
+	}
+	return role, asJSON, nil
+}
+
+func roleSet(args []string) error {
+	role, asJSON, err := parseRoleSetArgs(args)
+	if err != nil {
+		return err
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	saved, err := daemon.DaemonRoleSet(role)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(saved)
+	}
+	state := "enabled"
+	if !saved.Enabled {
+		state = "paused"
+	}
+	fmt.Printf("role %q saved (%s, interval=%s, session=%s)\n",
+		saved.Name, state, formatRoleDuration(saved.IntervalSec), dashIfEmpty(saved.Session))
+	return nil
+}
+
+func roleList(args []string) error {
+	asJSON := false
+	for _, a := range args {
+		if a == "--json" {
+			asJSON = true
+		} else {
+			return fmt.Errorf("usage: deckpilot role list [--json]")
+		}
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	roles, err := daemon.DaemonRoleList()
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(roles)
+	}
+	if len(roles) == 0 {
+		fmt.Println("no roles configured")
+		return nil
+	}
+	fmt.Printf("%-20s %-8s %-18s %-10s %-8s %-15s %s\n",
+		"NAME", "ENABLED", "SESSION", "INTERVAL", "KNOCKS", "LAST_STATUS", "GATE")
+	for _, r := range roles {
+		enabled := "yes"
+		if !r.Enabled {
+			enabled = "paused"
+		}
+		sess := dashIfEmpty(r.Session)
+		if r.Session != "" && r.Tab != "" {
+			sess = r.Session + ":" + r.Tab
+		}
+		knocks := fmt.Sprintf("%d", r.KnockCount)
+		if r.MaxKnocks > 0 {
+			knocks = fmt.Sprintf("%d/%d", r.KnockCount, r.MaxKnocks)
+		}
+		gate := dashIfEmpty(truncateDisplay(r.GateCmd, 40))
+		fmt.Printf("%-20s %-8s %-18s %-10s %-8s %-15s %s\n",
+			r.Name, enabled, sess, formatRoleDuration(r.IntervalSec), knocks, dashIfEmpty(r.LastKnockStatus), gate)
+	}
+	return nil
+}
+
+func roleShow(args []string) error {
+	name := ""
+	asJSON := false
+	for _, a := range args {
+		if a == "--json" {
+			asJSON = true
+		} else if !strings.HasPrefix(a, "-") && name == "" {
+			name = a
+		} else {
+			return fmt.Errorf("usage: deckpilot role show <name> [--json]")
+		}
+	}
+	if name == "" {
+		return fmt.Errorf("usage: deckpilot role show <name> [--json]")
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	role, err := daemon.DaemonRoleGet(name)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(role)
+	}
+	fmt.Printf("Name:              %s\n", role.Name)
+	if role.Description != "" {
+		fmt.Printf("Description:       %s\n", role.Description)
+	}
+	fmt.Printf("Enabled:           %v\n", role.Enabled)
+	fmt.Printf("Session:           %s\n", dashIfEmpty(role.Session))
+	if role.Tab != "" {
+		fmt.Printf("Tab:               %s\n", role.Tab)
+	}
+	if role.WorkDir != "" {
+		fmt.Printf("WorkDir:           %s\n", role.WorkDir)
+	}
+	if role.AgentCmd != "" {
+		fmt.Printf("AgentCmd:          %s\n", role.AgentCmd)
+	}
+	fmt.Printf("Interval:          %s\n", formatRoleDuration(role.IntervalSec))
+	if role.MaxKnocks > 0 {
+		fmt.Printf("Knocks:            %d / %d\n", role.KnockCount, role.MaxKnocks)
+	} else {
+		fmt.Printf("Knocks:            %d\n", role.KnockCount)
+	}
+	if role.KnockPrompt != "" {
+		fmt.Printf("KnockPrompt:       %s\n", role.KnockPrompt)
+	}
+	if role.GateCmd != "" {
+		fmt.Printf("GateCmd:           %s\n", role.GateCmd)
+		if role.GateTimeoutSec > 0 {
+			fmt.Printf("GateTimeout:       %s\n", formatRoleDuration(role.GateTimeoutSec))
+		}
+	}
+	if !role.LastKnockAt.IsZero() {
+		fmt.Printf("LastKnockAt:       %s\n", role.LastKnockAt.Format(time.RFC3339))
+	}
+	if role.LastKnockStatus != "" {
+		fmt.Printf("LastKnockStatus:   %s\n", role.LastKnockStatus)
+	}
+	if !role.LastGateAt.IsZero() {
+		fmt.Printf("LastGateAt:        %s\n", role.LastGateAt.Format(time.RFC3339))
+	}
+	if role.LastGateStatus != "" {
+		fmt.Printf("LastGateStatus:    %s\n", role.LastGateStatus)
+	}
+	if role.LastGateOutput != "" {
+		fmt.Printf("LastGateOutput:    %s\n", role.LastGateOutput)
+	}
+	if !role.UpdatedAt.IsZero() {
+		fmt.Printf("UpdatedAt:         %s\n", role.UpdatedAt.Format(time.RFC3339))
+	}
+	return nil
+}
+
+func roleBind(args []string) error {
+	name := ""
+	session := ""
+	tab := ""
+	asJSON := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			if name != "" {
+				return fmt.Errorf("unexpected extra argument %q", arg)
+			}
+			name = arg
+			continue
+		}
+		flagName := arg
+		flagVal := ""
+		hasInline := false
+		if eq := strings.IndexByte(arg, '='); eq != -1 {
+			flagName = arg[:eq]
+			flagVal = arg[eq+1:]
+			hasInline = true
+		}
+		nextVal := func() (string, error) {
+			if hasInline {
+				return flagVal, nil
+			}
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("flag %s requires a value", flagName)
+			}
+			i++
+			return args[i], nil
+		}
+		switch flagName {
+		case "--session":
+			v, err := nextVal()
+			if err != nil {
+				return err
+			}
+			session = v
+		case "--tab":
+			v, err := nextVal()
+			if err != nil {
+				return err
+			}
+			tab = v
+		case "--json":
+			asJSON = true
+		default:
+			return fmt.Errorf("unknown flag %q", flagName)
+		}
+	}
+	if name == "" || session == "" {
+		return fmt.Errorf("usage: deckpilot role bind <name> --session <S> [--tab <T>] [--json]")
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	updated, err := daemon.DaemonRoleBind(name, session, tab)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(updated)
+	}
+	target := updated.Session
+	if updated.Tab != "" {
+		target += ":" + updated.Tab
+	}
+	fmt.Printf("role %q bound to %s\n", updated.Name, target)
+	return nil
+}
+
+func rolePause(args []string) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: deckpilot role pause <name>")
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	updated, err := daemon.DaemonRolePause(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("role %q paused\n", updated.Name)
+	return nil
+}
+
+func roleResume(args []string) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: deckpilot role resume <name>")
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	updated, err := daemon.DaemonRoleResume(args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("role %q resumed\n", updated.Name)
+	return nil
+}
+
+func roleRemove(args []string) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("usage: deckpilot role remove <name>")
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	if err := daemon.DaemonRoleRemove(args[0]); err != nil {
+		return err
+	}
+	fmt.Printf("role %q removed\n", args[0])
+	return nil
+}
+
+func roleKnock(args []string) error {
+	name := ""
+	force := false
+	asJSON := false
+	for _, a := range args {
+		switch a {
+		case "--force", "-f":
+			force = true
+		case "--json":
+			asJSON = true
+		default:
+			if strings.HasPrefix(a, "-") || name != "" {
+				return fmt.Errorf("usage: deckpilot role knock <name> [--force] [--json]")
+			}
+			name = a
+		}
+	}
+	if name == "" {
+		return fmt.Errorf("usage: deckpilot role knock <name> [--force] [--json]")
+	}
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	outcome, err := daemon.DaemonRoleKnock(name, force)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return printJSON(outcome)
+	}
+	fmt.Printf("role %q knock: %s", outcome.Role, outcome.Status)
+	if outcome.GateStatus != "" {
+		fmt.Printf(" (gate=%s)", outcome.GateStatus)
+	}
+	if outcome.RecycleHint {
+		fmt.Printf(" [recycle recommended]")
+	}
+	if outcome.Detail != "" {
+		fmt.Printf(" - %s", outcome.Detail)
+	}
+	fmt.Println()
+	if outcome.GateOutput != "" {
+		fmt.Printf("  gate output: %s\n", outcome.GateOutput)
+	}
+	return nil
+}
+
+func printJSON(v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("encode json: %w", err)
+	}
+	fmt.Println(string(raw))
+	return nil
+}
+
+func dashIfEmpty(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func truncateDisplay(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}

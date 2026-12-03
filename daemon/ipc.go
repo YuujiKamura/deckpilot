@@ -71,6 +71,8 @@ func (d *Daemon) handleConn(conn net.Conn) {
 		resp = d.handleHook(parts)
 	case "HOOK_LIST":
 		resp = d.handleHookList()
+	case "ROLE":
+		resp = d.handleRole(parts)
 	case "SHUTDOWN":
 		resp = d.handleShutdown()
 	default:

@@ -47,6 +47,7 @@ type Daemon struct {
 	onNotify    func(BufferNotification) // external callback (optional)
 	lastUsed    map[string]string        // caller -> session name
 	idleHooks   []IdleHook               // hooks to execute on idle transition
+	roles       *RoleStore               // persistent role bindings & knock schedules
 	WSPort      int                      // WebSocket control port (default 8080)
 
 	lastDiscoveryTick int64 // unix nano; atomic load/store only. discoveryLoop liveness indicator read by selfWatchdog.
@@ -66,6 +67,7 @@ func New() *Daemon {
 		lastNotify:  make(map[string]BufferNotification),
 		lastUsed:    make(map[string]string),
 		idleHooks:   make([]IdleHook, 0),
+		roles:       NewRoleStore(),
 		WSPort:      8080, // Default port
 	}
 	if Instance() != "" {
@@ -167,6 +169,9 @@ func (d *Daemon) Run() error {
 	// long-lived goroutine, not a leak.
 	watchdogStop := make(chan struct{})
 	go d.selfWatchdog(watchdogInterval, watchdogTimeout, os.Exit, watchdogStop)
+
+	knockStop := make(chan struct{})
+	go d.knockLoop(knockStop)
 
 	go func() {
 		for sessions := range discoveryCh {
