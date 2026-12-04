@@ -541,3 +541,21 @@ func Ping(pipePath string) error {
 	defer client.Close()
 	return client.Ping()
 }
+
+// SetTabAccent sends SET_TAB_ACCENT|<tab>|<color> to apply a 3px role accent
+// border on both the tab item and terminal surface in Ghostty WinUI3.
+func SetTabAccent(pipePath, tab, color string) error {
+	if tab == "" {
+		tab = "0"
+	}
+	client := NewClient(pipePath)
+	defer client.Close()
+	resp, err := client.SendRecv(fmt.Sprintf("SET_TAB_ACCENT|%s|%s", tab, color))
+	if err != nil {
+		return err
+	}
+	if errMsg, ok := IsError(resp); ok {
+		return fmt.Errorf("server: %s", errMsg)
+	}
+	return nil
+}

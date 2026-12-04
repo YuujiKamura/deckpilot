@@ -5,7 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/YuujiKamura/deckpilot/pipe"
 )
+
+// applyRoleAccent best-effort pushes the role's accent color to its bound
+// Ghostty session/tab. Safe no-op if unbound, no color set, or older Ghostty.
+func (d *Daemon) applyRoleAccent(r Role) {
+	if r.Session == "" || r.Color == "" {
+		return
+	}
+	pipePath, ok := d.resolvePipePath(r.Session)
+	if !ok || pipePath == "" {
+		return
+	}
+	_ = pipe.SetTabAccent(pipePath, r.Tab, r.Color)
+}
 
 // handleRole dispatches ROLE|<subcommand>|... IPC requests.
 func (d *Daemon) handleRole(parts []string) string {
@@ -55,6 +70,7 @@ func (d *Daemon) handleRole(parts []string) string {
 		if err != nil {
 			return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
 		}
+		d.applyRoleAccent(saved)
 		data, err := json.Marshal(saved)
 		if err != nil {
 			return fmt.Sprintf("ERR|json encode: %v\n", err)
@@ -80,6 +96,7 @@ func (d *Daemon) handleRole(parts []string) string {
 		if err != nil {
 			return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
 		}
+		d.applyRoleAccent(updated)
 		data, err := json.Marshal(updated)
 		if err != nil {
 			return fmt.Sprintf("ERR|json encode: %v\n", err)

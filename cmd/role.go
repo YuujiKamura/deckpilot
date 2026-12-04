@@ -65,6 +65,7 @@ Subcommands:
       --cwd <DIR>          Working directory for gate command / role metadata
       --agent <CMD>        Agent profile or command (e.g. agy, claude, codex, gemini)
       --model <MODEL>      Model override for the role agent (e.g. gemini-4-argon-low, sonnet)
+      --color <COLOR>      Role accent color on Ghostty tab/pane (green, amber, blue, purple, red, teal, #RRGGBB, clear)
       --desc <TEXT>        Human-readable description
       --paused             Create/update role in paused state (default: enabled)
       --json               Output saved role as JSON
@@ -249,6 +250,12 @@ func parseRoleSetArgs(args []string) (daemon.Role, bool, error) {
 				return daemon.Role{}, false, err
 			}
 			role.Model = v
+		case "--color":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.Color = v
 		case "--desc":
 			v, err := nextVal()
 			if err != nil {
@@ -400,6 +407,9 @@ func roleShow(args []string) error {
 	}
 	if role.Model != "" {
 		fmt.Printf("Model:             %s\n", role.Model)
+	}
+	if role.Color != "" {
+		fmt.Printf("Color:             %s\n", role.Color)
 	}
 	fmt.Printf("Interval:          %s\n", formatRoleDuration(role.IntervalSec))
 	if role.MaxKnocks > 0 {
