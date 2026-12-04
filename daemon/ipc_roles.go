@@ -381,9 +381,21 @@ func (d *Daemon) notifyRolesOnStatus(n BufferNotification) {
 		return
 	}
 	now := time.Now()
+	var sessionTabs []tabInfo
+	if pipePath, ok := d.resolvePipePath(n.SessionName); ok && pipePath != "" {
+		if rawTabs, err := pipe.ListTabs(pipePath); err == nil {
+			sessionTabs = parseTabList(rawTabs)
+		}
+	}
 	for _, r := range d.roles.List() {
 		if !r.Enabled || r.Session != n.SessionName || strings.TrimSpace(r.ReportTo) == "" {
 			continue
+		}
+		// Watcher tracks the active tab of a window; skip inactive sibling tabs.
+		if r.Tab != "" && len(sessionTabs) > 0 {
+			if ti, ok := resolveTabIndex(sessionTabs, r.Tab); ok && !ti.Active {
+				continue
+			}
 		}
 		if !r.LastReportAt.IsZero() && now.Sub(r.LastReportAt) < roleReportDedupWindow {
 			continue
