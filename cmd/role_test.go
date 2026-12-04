@@ -128,3 +128,54 @@ func TestParseRoleSetArgsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRoleAgentCommand(t *testing.T) {
+	t.Run("agy default model", func(t *testing.T) {
+		_, cmdLine, err := buildRoleAgentCommand("agy", "")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !strings.Contains(cmdLine, "agy") || !strings.Contains(cmdLine, "--model gemini-4-argon-low") {
+			t.Fatalf("got %q, want agy with default model", cmdLine)
+		}
+	})
+
+	t.Run("agy model override replaces default", func(t *testing.T) {
+		_, cmdLine, err := buildRoleAgentCommand("agy", "gemini-4-pro")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if strings.Contains(cmdLine, "gemini-4-argon-low") {
+			t.Fatalf("old default model was not replaced: %q", cmdLine)
+		}
+		if !strings.Contains(cmdLine, "--model gemini-4-pro") {
+			t.Fatalf("got %q, want --model gemini-4-pro", cmdLine)
+		}
+	})
+
+	t.Run("claude with model appends flag", func(t *testing.T) {
+		_, cmdLine, err := buildRoleAgentCommand("claude", "sonnet")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !strings.Contains(cmdLine, "--dangerously-skip-permissions") || !strings.Contains(cmdLine, "--model sonnet") {
+			t.Fatalf("got %q", cmdLine)
+		}
+	})
+
+	t.Run("empty agent errors", func(t *testing.T) {
+		if _, _, err := buildRoleAgentCommand("", "sonnet"); err == nil {
+			t.Fatalf("expected error for empty agent")
+		}
+	})
+
+	t.Run("parse --model flag", func(t *testing.T) {
+		r, _, err := parseRoleSetArgs([]string{"chief", "--agent", "agy", "--model", "gemini-4-argon-low"})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if r.AgentCmd != "agy" || r.Model != "gemini-4-argon-low" {
+			t.Fatalf("got agent=%q model=%q", r.AgentCmd, r.Model)
+		}
+	})
+}

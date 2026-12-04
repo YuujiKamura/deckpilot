@@ -21,6 +21,7 @@ type Role struct {
 	Tab             string    `json:"tab,omitempty"`
 	WorkDir         string    `json:"work_dir,omitempty"`
 	AgentCmd        string    `json:"agent_cmd,omitempty"`
+	Model           string    `json:"model,omitempty"`
 	KnockPrompt     string    `json:"knock_prompt,omitempty"`
 	IntervalSec     int       `json:"interval_sec,omitempty"`
 	GateCmd         string    `json:"gate_cmd,omitempty"`

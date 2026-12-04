@@ -36,6 +36,8 @@ func Role(args []string) {
 		err = roleRemove(args[1:])
 	case "knock":
 		err = roleKnock(args[1:])
+	case "start":
+		err = roleStart(args[1:])
 	case "help", "-h", "--help":
 		printRoleHelp()
 		return
@@ -61,7 +63,8 @@ Subcommands:
       --prompt <MSG>       Knock prompt text (supports {{gate_output}})
       --max-knocks <N>     Max knocks before recycle_needed hint (0 = unlimited)
       --cwd <DIR>          Working directory for gate command / role metadata
-      --agent <CMD>        Agent command metadata
+      --agent <CMD>        Agent profile or command (e.g. agy, claude, codex, gemini)
+      --model <MODEL>      Model override for the role agent (e.g. gemini-4-argon-low, sonnet)
       --desc <TEXT>        Human-readable description
       --paused             Create/update role in paused state (default: enabled)
       --json               Output saved role as JSON
@@ -69,6 +72,8 @@ Subcommands:
   show <name> [--json]     Show detailed state of a role
   bind <name> --session <S> [--tab <T>] [--json]
                            Rebind a role to a session/tab
+  start <name> [--into <S>] [--new-tab] [--agent <A>] [--model <M>]
+                           Launch the role's configured agent/model in its bound tab (or a new tab)
   pause <name>             Pause periodic knocks for a role
   resume <name>            Resume periodic knocks for a role
   remove <name>            Remove a role
@@ -238,6 +243,12 @@ func parseRoleSetArgs(args []string) (daemon.Role, bool, error) {
 				return daemon.Role{}, false, err
 			}
 			role.AgentCmd = v
+		case "--model":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.Model = v
 		case "--desc":
 			v, err := nextVal()
 			if err != nil {
@@ -386,6 +397,9 @@ func roleShow(args []string) error {
 	}
 	if role.AgentCmd != "" {
 		fmt.Printf("AgentCmd:          %s\n", role.AgentCmd)
+	}
+	if role.Model != "" {
+		fmt.Printf("Model:             %s\n", role.Model)
 	}
 	fmt.Printf("Interval:          %s\n", formatRoleDuration(role.IntervalSec))
 	if role.MaxKnocks > 0 {
@@ -584,6 +598,180 @@ func roleKnock(args []string) error {
 	if outcome.GateOutput != "" {
 		fmt.Printf("  gate output: %s\n", outcome.GateOutput)
 	}
+	return nil
+}
+
+// buildRoleAgentCommand resolves a role's agent name/command and optional
+// model override into an AgentDef and runnable shell command string.
+func buildRoleAgentCommand(agentName, model string) (AgentDef, string, error) {
+	agentName = strings.TrimSpace(agentName)
+	model = strings.TrimSpace(model)
+	if agentName == "" {
+		return AgentDef{}, "", fmt.Errorf("role has no --agent configured (e.g. agy, claude, codex, gemini)")
+	}
+
+	var def AgentDef
+	var ok bool
+	if builtin, found := agents[agentName]; found {
+		def = builtin
+		def.Args = append([]string(nil), builtin.Args...)
+		ok = true
+	} else if profiles, err := loadAgentProfiles(); err == nil {
+		if learned, found := profiles[agentName]; found {
+			def = learned
+			def.Args = append([]string(nil), learned.Args...)
+			ok = true
+		}
+	}
+	if !ok {
+		def, ok = genericAgent(agentName)
+		if !ok {
+			return AgentDef{}, "", fmt.Errorf("invalid agent command %q", agentName)
+		}
+	}
+
+	if model != "" {
+		replaced := false
+		for i := 0; i < len(def.Args); i++ {
+			if def.Args[i] == "--model" && i+1 < len(def.Args) {
+				def.Args[i+1] = model
+				replaced = true
+				break
+			}
+			if strings.HasPrefix(def.Args[i], "--model=") {
+				def.Args[i] = "--model=" + model
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			def.Args = append(def.Args, "--model", model)
+		}
+	}
+
+	cmdLine := def.Cmd
+	if len(def.Args) > 0 {
+		cmdLine = fmt.Sprintf("%s %s", def.Cmd, quoteShellArgs(def.Args))
+	}
+	return def, cmdLine, nil
+}
+
+func roleStart(args []string) error {
+	name := ""
+	intoSession := ""
+	newTab := false
+	agentOverride := ""
+	modelOverride := ""
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			if name != "" {
+				return fmt.Errorf("unexpected argument %q", arg)
+			}
+			name = arg
+			continue
+		}
+		switch arg {
+		case "--into":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--into requires a session name")
+			}
+			i++
+			intoSession = args[i]
+		case "--new-tab":
+			newTab = true
+		case "--agent":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--agent requires a value")
+			}
+			i++
+			agentOverride = args[i]
+		case "--model":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--model requires a value")
+			}
+			i++
+			modelOverride = args[i]
+		default:
+			return fmt.Errorf("unknown flag %q", arg)
+		}
+	}
+	if name == "" {
+		return fmt.Errorf("usage: deckpilot role start <name> [--into <session>] [--new-tab] [--agent <A>] [--model <M>]")
+	}
+
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	role, err := daemon.DaemonRoleGet(name)
+	if err != nil {
+		return err
+	}
+
+	agentName := role.AgentCmd
+	if agentOverride != "" {
+		agentName = agentOverride
+	}
+	modelName := role.Model
+	if modelOverride != "" {
+		modelName = modelOverride
+	}
+	_, agentCmdLine, err := buildRoleAgentCommand(agentName, modelName)
+	if err != nil {
+		return err
+	}
+
+	targetSession := role.Session
+	targetTab := role.Tab
+	if intoSession != "" {
+		targetSession = intoSession
+		newTab = true
+	}
+	if targetSession == "" {
+		return fmt.Errorf("role %q is not bound to a session; pass --into <session> or run 'deckpilot role bind'", name)
+	}
+
+	if newTab {
+		out, err := daemon.DaemonTab(targetSession, "new-safe", "")
+		if err != nil {
+			return fmt.Errorf("create tab in %s: %w", targetSession, err)
+		}
+		fields := strings.SplitN(out, "|", 2)
+		if len(fields) != 2 || fields[1] == "" {
+			return fmt.Errorf("invalid new tab response: %s", out)
+		}
+		targetTab = "id=" + fields[1]
+		if _, err := daemon.DaemonRoleBind(name, targetSession, targetTab); err != nil {
+			return fmt.Errorf("bind role %q to %s:%s: %w", name, targetSession, targetTab, err)
+		}
+		time.Sleep(1500 * time.Millisecond)
+	}
+
+	// Build shell command: set window/tab title, cd into WorkDir if set, launch agent.
+	var parts []string
+	parts = append(parts, fmt.Sprintf("title [role: %s]", role.Name))
+	if role.WorkDir != "" {
+		parts = append(parts, fmt.Sprintf("cd /d %s", quoteShellArg(role.WorkDir)))
+	}
+	parts = append(parts, agentCmdLine)
+	fullCmd := strings.Join(parts, " && ")
+
+	caller := strconv.Itoa(os.Getppid())
+	var sendResp string
+	if targetTab != "" {
+		sendResp, err = daemon.DaemonSendTabSafe(targetSession, fullCmd, caller, targetTab)
+	} else {
+		sendResp, err = daemon.DaemonSend(targetSession, fullCmd, caller)
+	}
+	if err != nil {
+		return fmt.Errorf("start role %q in %s: %w", name, targetSession, err)
+	}
+	target := targetSession
+	if targetTab != "" {
+		target += ":" + targetTab
+	}
+	fmt.Printf("role %q started in %s: %s (%s)\n", role.Name, target, agentCmdLine, sendResp)
 	return nil
 }
 

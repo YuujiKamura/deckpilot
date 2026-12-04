@@ -115,7 +115,7 @@ Commands:
   conduct          --file PATH [--agent NAME]     Watch a markdown checklist file and auto-launch
                    [--interval 30s] [--one-shot]  agents for each unchecked - [ ] line
   models           <subcommand> [args]            2D (tier x effort) model catalog, budget policy, routing & escalation (aliases: model, router)
-  role             set|list|show|bind|pause|resume|remove|knock  Manage resident role bindings and periodic knocks (alias: roles)
+  role             set|list|show|bind|start|pause|resume|remove|knock  Manage resident role bindings and periodic knocks (alias: roles)
   shutdown                                        Stop the daemon process
 
 Run 'deckpilot help' for this message.
