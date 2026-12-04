@@ -23,6 +23,7 @@ type Role struct {
 	AgentCmd        string    `json:"agent_cmd,omitempty"`
 	Model           string    `json:"model,omitempty"`
 	Color           string    `json:"color,omitempty"`
+	ReportTo        string    `json:"report_to,omitempty"`
 	KnockPrompt     string    `json:"knock_prompt,omitempty"`
 	IntervalSec     int       `json:"interval_sec,omitempty"`
 	GateCmd         string    `json:"gate_cmd,omitempty"`
@@ -35,6 +36,7 @@ type Role struct {
 	LastGateStatus  string    `json:"last_gate_status,omitempty"`
 	LastGateOutput  string    `json:"last_gate_output,omitempty"`
 	LastKnockStatus string    `json:"last_knock_status,omitempty"`
+	LastReportAt    time.Time `json:"last_report_at,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
@@ -185,6 +187,7 @@ func (s *RoleStore) Upsert(r Role) (Role, error) {
 		r.LastGateStatus = existing.LastGateStatus
 		r.LastGateOutput = existing.LastGateOutput
 		r.LastKnockStatus = existing.LastKnockStatus
+		r.LastReportAt = existing.LastReportAt
 	}
 
 	r.UpdatedAt = time.Now().UTC()
@@ -306,4 +309,49 @@ func (s *RoleStore) RecordKnockResult(name string, updater func(*Role)) (Role, e
 	}
 	*existing = updated
 	return updated, nil
+}
+
+// ResolveReportTarget parses a role's ReportTo string into (session, tab).
+// Supported formats:
+//   - "ghostty-7816"            -> session="ghostty-7816", tab=""
+//   - "ghostty-7816:id=t_001"   -> session="ghostty-7816", tab="id=t_001"
+//   - "role:<other_role_name>"  -> resolved from store's Session and Tab
+func ResolveReportTarget(raw string, store *RoleStore) (string, string, error) {
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		return "", "", fmt.Errorf("report_to is empty")
+	}
+	if strings.HasPrefix(target, "role:") {
+		otherName := strings.TrimSpace(strings.TrimPrefix(target, "role:"))
+		if otherName == "" {
+			return "", "", fmt.Errorf("invalid report_to %q: empty role name", raw)
+		}
+		if store == nil {
+			return "", "", fmt.Errorf("cannot resolve %q: role store unavailable", raw)
+		}
+		other, ok := store.Get(otherName)
+		if !ok {
+			return "", "", fmt.Errorf("report_to role %q not found", otherName)
+		}
+		if strings.TrimSpace(other.Session) == "" {
+			return "", "", fmt.Errorf("report_to role %q is not bound to a session", otherName)
+		}
+		return strings.TrimSpace(other.Session), strings.TrimSpace(other.Tab), nil
+	}
+	if idx := strings.IndexByte(target, ':'); idx >= 0 {
+		sess := strings.TrimSpace(target[:idx])
+		tab := strings.TrimSpace(target[idx+1:])
+		if sess == "" {
+			return "", "", fmt.Errorf("invalid report_to %q: empty session", raw)
+		}
+		return sess, tab, nil
+	}
+	return target, "", nil
+}
+
+// RecordReport stamps LastReportAt on the named role and persists it.
+func (s *RoleStore) RecordReport(name string, at time.Time) (Role, error) {
+	return s.RecordKnockResult(name, func(r *Role) {
+		r.LastReportAt = at.UTC()
+	})
 }

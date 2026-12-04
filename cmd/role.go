@@ -38,6 +38,8 @@ func Role(args []string) {
 		err = roleKnock(args[1:])
 	case "start":
 		err = roleStart(args[1:])
+	case "report":
+		err = roleReport(args[1:])
 	case "help", "-h", "--help":
 		printRoleHelp()
 		return
@@ -64,8 +66,9 @@ Subcommands:
       --max-knocks <N>     Max knocks before recycle_needed hint (0 = unlimited)
       --cwd <DIR>          Working directory for gate command / role metadata
       --agent <CMD>        Agent profile or command (e.g. agy, claude, codex, gemini)
-      --model <MODEL>      Model override for the role agent (e.g. gemini-4-argon-low, sonnet)
+      --model <MODEL>      Model override for the role agent (e.g. gemini-4-neon-low, sonnet)
       --color <COLOR>      Role accent color on Ghostty tab/pane (green, amber, blue, purple, red, teal, #RRGGBB, clear)
+      --report-to <DEST>   Report destination on stop/completion (session, session:tab, or role:<name>)
       --desc <TEXT>        Human-readable description
       --paused             Create/update role in paused state (default: enabled)
       --json               Output saved role as JSON
@@ -75,6 +78,7 @@ Subcommands:
                            Rebind a role to a session/tab
   start <name> [--into <S>] [--new-tab] [--agent <A>] [--model <M>]
                            Launch the role's configured agent/model in its bound tab (or a new tab)
+  report [name] <msg...>   Push a completion/status report to the role's --report-to target (uses $DECKPILOT_ROLE if omitted)
   pause <name>             Pause periodic knocks for a role
   resume <name>            Resume periodic knocks for a role
   remove <name>            Remove a role
@@ -256,6 +260,12 @@ func parseRoleSetArgs(args []string) (daemon.Role, bool, error) {
 				return daemon.Role{}, false, err
 			}
 			role.Color = v
+		case "--report-to":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.ReportTo = v
 		case "--desc":
 			v, err := nextVal()
 			if err != nil {
@@ -410,6 +420,12 @@ func roleShow(args []string) error {
 	}
 	if role.Color != "" {
 		fmt.Printf("Color:             %s\n", role.Color)
+	}
+	if role.ReportTo != "" {
+		fmt.Printf("ReportTo:          %s\n", role.ReportTo)
+	}
+	if !role.LastReportAt.IsZero() {
+		fmt.Printf("LastReportAt:      %s\n", role.LastReportAt.Format(time.RFC3339))
 	}
 	fmt.Printf("Interval:          %s\n", formatRoleDuration(role.IntervalSec))
 	if role.MaxKnocks > 0 {
@@ -758,9 +774,14 @@ func roleStart(args []string) error {
 		time.Sleep(1500 * time.Millisecond)
 	}
 
-	// Build shell command: set window/tab title, cd into WorkDir if set, launch agent.
+	// Build shell command: set window/tab title, expose role env vars so the
+	// agent always knows its role & report_to destination, cd into WorkDir, launch agent.
 	var parts []string
 	parts = append(parts, fmt.Sprintf("title [role: %s]", role.Name))
+	parts = append(parts, fmt.Sprintf("set DECKPILOT_ROLE=%s", role.Name))
+	if role.ReportTo != "" {
+		parts = append(parts, fmt.Sprintf("set DECKPILOT_REPORT_TO=%s", role.ReportTo))
+	}
 	if role.WorkDir != "" {
 		parts = append(parts, fmt.Sprintf("cd /d %s", quoteShellArg(role.WorkDir)))
 	}
@@ -782,6 +803,57 @@ func roleStart(args []string) error {
 		target += ":" + targetTab
 	}
 	fmt.Printf("role %q started in %s: %s (%s)\n", role.Name, target, agentCmdLine, sendResp)
+	return nil
+}
+
+func roleReport(args []string) error {
+	roleName := ""
+	var msgParts []string
+
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--role" && i+1 < len(args) {
+			i++
+			roleName = strings.TrimSpace(args[i])
+			continue
+		}
+		if strings.HasPrefix(args[i], "--role=") {
+			roleName = strings.TrimSpace(strings.TrimPrefix(args[i], "--role="))
+			continue
+		}
+		msgParts = append(msgParts, args[i])
+	}
+
+	if roleName == "" {
+		envRole := strings.TrimSpace(os.Getenv("DECKPILOT_ROLE"))
+		if envRole != "" {
+			// If first token explicitly repeats envRole and more tokens follow, drop the duplicate role name.
+			if len(msgParts) >= 2 && msgParts[0] == envRole {
+				roleName = envRole
+				msgParts = msgParts[1:]
+			} else {
+				roleName = envRole
+			}
+		} else if len(msgParts) >= 1 && daemon.ValidateRoleName(msgParts[0]) == nil {
+			roleName = msgParts[0]
+			msgParts = msgParts[1:]
+		}
+	}
+	if roleName == "" {
+		return fmt.Errorf("usage: deckpilot role report [name] <message...> (or set DECKPILOT_ROLE)")
+	}
+	message := strings.TrimSpace(strings.Join(msgParts, " "))
+	if message == "" {
+		message = "完了・待機中"
+	}
+
+	if err := daemon.EnsureRunning(); err != nil {
+		return err
+	}
+	dest, err := daemon.DaemonRoleReport(roleName, message)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("role %q reported to %s\n", roleName, dest)
 	return nil
 }
 

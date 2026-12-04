@@ -294,3 +294,68 @@ func TestRoleStore_BindSetEnabledRemoveAndRecordKnock(t *testing.T) {
 		t.Fatalf("worker-1 sidecar should be removed from disk, stat err=%v", err)
 	}
 }
+
+func TestResolveReportTargetAndRecordReport(t *testing.T) {
+	withRolesHome(t)
+	s := NewRoleStore()
+	if _, err := s.Upsert(Role{
+		Name:     "hub",
+		Session:  "ghostty-7816",
+		Tab:      "id=t_001",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("Upsert hub: %v", err)
+	}
+	if _, err := s.Upsert(Role{
+		Name:     "worker",
+		Session:  "ghostty-13040",
+		Tab:      "id=t_003",
+		ReportTo: "role:hub",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("Upsert worker: %v", err)
+	}
+
+	// Session only
+	sess, tab, err := ResolveReportTarget("ghostty-7816", s)
+	if err != nil || sess != "ghostty-7816" || tab != "" {
+		t.Fatalf("session-only failed: sess=%q tab=%q err=%v", sess, tab, err)
+	}
+	// Session + tab
+	sess, tab, err = ResolveReportTarget("ghostty-7816:id=t_001", s)
+	if err != nil || sess != "ghostty-7816" || tab != "id=t_001" {
+		t.Fatalf("session:tab failed: sess=%q tab=%q err=%v", sess, tab, err)
+	}
+	// Role reference
+	sess, tab, err = ResolveReportTarget("role:hub", s)
+	if err != nil || sess != "ghostty-7816" || tab != "id=t_001" {
+		t.Fatalf("role:hub failed: sess=%q tab=%q err=%v", sess, tab, err)
+	}
+	// Missing role reference
+	if _, _, err := ResolveReportTarget("role:missing", s); err == nil {
+		t.Fatal("expected error for missing role target")
+	}
+
+	// RecordReport stamps LastReportAt and persists across Upsert
+	now := time.Now().UTC().Truncate(time.Second)
+	rep, err := s.RecordReport("worker", now)
+	if err != nil {
+		t.Fatalf("RecordReport: %v", err)
+	}
+	if !rep.LastReportAt.Equal(now) {
+		t.Fatalf("expected LastReportAt=%v, got %v", now, rep.LastReportAt)
+	}
+	reup, err := s.Upsert(Role{
+		Name:     "worker",
+		Session:  "ghostty-13040",
+		Tab:      "id=t_003",
+		ReportTo: "ghostty-7816",
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("Upsert preserve LastReportAt: %v", err)
+	}
+	if !reup.LastReportAt.Equal(now) {
+		t.Fatalf("expected LastReportAt preserved=%v, got %v", now, reup.LastReportAt)
+	}
+}

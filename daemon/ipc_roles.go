@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
+	"time"
 
 	"github.com/YuujiKamura/deckpilot/pipe"
 )
@@ -151,6 +153,20 @@ func (d *Daemon) handleRole(parts []string) string {
 			return fmt.Sprintf("ERR|json encode: %v\n", err)
 		}
 		return "OK|" + string(data) + "\n"
+
+	case "REPORT":
+		if len(parts) < 4 || parts[2] == "" || parts[3] == "" {
+			return "ERR|usage: ROLE|REPORT|<name>|<base64_message>\n"
+		}
+		raw, err := base64.StdEncoding.DecodeString(parts[3])
+		if err != nil {
+			return fmt.Sprintf("ERR|bad base64: %v\n", err)
+		}
+		target, err := d.ReportRole(parts[2], string(raw))
+		if err != nil {
+			return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
+		}
+		return fmt.Sprintf("OK|reported|%s\n", target)
 
 	default:
 		return fmt.Sprintf("ERR|unknown role subcommand: %s\n", parts[1])
@@ -312,4 +328,102 @@ func DaemonRoleKnock(name string, force bool) (KnockOutcome, error) {
 		return KnockOutcome{}, fmt.Errorf("json unmarshal: %w", err)
 	}
 	return outcome, nil
+}
+
+const roleReportDedupWindow = 15 * time.Second
+
+// ReportRole explicitly pushes a summary message from the named role to its
+// configured ReportTo target and records LastReportAt to suppress duplicate
+// idle-fallback notifications for the same turn.
+func (d *Daemon) ReportRole(name, message string) (string, error) {
+	if d.roles == nil {
+		return "", fmt.Errorf("role store not initialized")
+	}
+	role, ok := d.roles.Get(name)
+	if !ok {
+		return "", fmt.Errorf("role %q not found", name)
+	}
+	if strings.TrimSpace(role.ReportTo) == "" {
+		return "", fmt.Errorf("role %q has no --report-to configured", name)
+	}
+	targetSess, targetTab, err := ResolveReportTarget(role.ReportTo, d.roles)
+	if err != nil {
+		return "", err
+	}
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		msg = "完了・待機中"
+	}
+	src := role.Session
+	if src != "" && role.Tab != "" {
+		src += ":" + role.Tab
+	}
+	formatted := fmt.Sprintf("[role: %s] %s", role.Name, msg)
+	if src != "" {
+		formatted = fmt.Sprintf("[role: %s (%s)] %s", role.Name, src, msg)
+	}
+	if err := d.sendKnockToTarget(targetSess, targetTab, formatted); err != nil {
+		return "", err
+	}
+	_, _ = d.roles.RecordReport(name, time.Now())
+	dest := targetSess
+	if targetTab != "" {
+		dest += ":" + targetTab
+	}
+	return dest, nil
+}
+
+// notifyRolesOnStatus automatically pushes a fallback notification to each
+// role's ReportTo target when its bound session transitions to idle or stalled,
+// unless the role already explicitly reported within roleReportDedupWindow.
+func (d *Daemon) notifyRolesOnStatus(n BufferNotification) {
+	if d.roles == nil {
+		return
+	}
+	now := time.Now()
+	for _, r := range d.roles.List() {
+		if !r.Enabled || r.Session != n.SessionName || strings.TrimSpace(r.ReportTo) == "" {
+			continue
+		}
+		if !r.LastReportAt.IsZero() && now.Sub(r.LastReportAt) < roleReportDedupWindow {
+			continue
+		}
+		targetSess, targetTab, err := ResolveReportTarget(r.ReportTo, d.roles)
+		if err != nil {
+			log.Printf("daemon: role report_to resolve failed role=%s target=%q: %v", r.Name, r.ReportTo, err)
+			continue
+		}
+		// Prevent self-notification loop.
+		if targetSess == r.Session && targetTab == r.Tab {
+			continue
+		}
+		_, _ = d.roles.RecordReport(r.Name, now)
+		src := r.Session
+		showHint := fmt.Sprintf("deckpilot show %s", r.Session)
+		if r.Tab != "" {
+			src += ":" + r.Tab
+			showHint += " --tab " + r.Tab
+		}
+		msg := fmt.Sprintf("[role: %s (%s)] %s — 停止を検知しました（確認: %s）", r.Name, src, n.Status, showHint)
+		go func(roleName, ts, tt, body string) {
+			if err := d.sendKnockToTarget(ts, tt, body); err != nil {
+				log.Printf("daemon: auto role report failed role=%s target=%s:%s: %v", roleName, ts, tt, err)
+			} else {
+				log.Printf("daemon: auto role report sent role=%s -> %s:%s", roleName, ts, tt)
+			}
+		}(r.Name, targetSess, targetTab, msg)
+	}
+}
+
+// DaemonRoleReport sends an explicit report message from a role to its ReportTo target.
+func DaemonRoleReport(name, message string) (string, error) {
+	if strings.ContainsAny(name, "|\r\n") {
+		return "", fmt.Errorf("invalid role name %q", name)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte(message))
+	body, err := dialRoleOK(fmt.Sprintf("ROLE|REPORT|%s|%s", name, encoded))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(body, "reported|"), nil
 }

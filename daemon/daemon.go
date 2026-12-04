@@ -272,6 +272,7 @@ func (d *Daemon) addSession(name, pipePath, wsURL, sessionFile string, pid int, 
 			// Trigger on: any → stalled (hang detected)
 			if (n.PrevStatus == "active" && n.Status == "idle") || n.Status == "stalled" {
 				d.executeStatusHooks(n)
+				d.notifyRolesOnStatus(n)
 			}
 		}
 

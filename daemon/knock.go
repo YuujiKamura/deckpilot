@@ -229,6 +229,9 @@ func EvaluateAndKnock(store *RoleStore, deps KnockDeps, name string, force bool)
 	}
 
 	prompt := formatKnockPrompt(role.KnockPrompt, gateOut)
+	if strings.TrimSpace(role.ReportTo) != "" {
+		prompt += fmt.Sprintf("\n[report_to: %s] 完了・停止時は `deckpilot role report %s \"<1行要約>\"` で報告してください。", role.ReportTo, role.Name)
+	}
 	if err := deps.SendKnock(role.Session, role.Tab, prompt); err != nil {
 		_, _ = store.RecordKnockResult(name, func(r *Role) {
 			r.LastKnockStatus = "error"
