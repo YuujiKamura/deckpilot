@@ -760,7 +760,7 @@ func roleStart(args []string) error {
 	caller := strconv.Itoa(os.Getppid())
 	var sendResp string
 	if targetTab != "" {
-		sendResp, err = daemon.DaemonSendTabSafe(targetSession, fullCmd, caller, targetTab)
+		sendResp, err = daemon.DaemonSendTab(targetSession, fullCmd, caller, targetTab)
 	} else {
 		sendResp, err = daemon.DaemonSend(targetSession, fullCmd, caller)
 	}
