@@ -46,9 +46,10 @@ type Daemon struct {
 	lastNotify  map[string]BufferNotification
 	onNotify    func(BufferNotification) // external callback (optional)
 	lastUsed    map[string]string        // caller -> session name
-	idleHooks   []IdleHook               // hooks to execute on idle transition
-	roles       *RoleStore               // persistent role bindings & knock schedules
-	WSPort      int                      // WebSocket control port (default 8080)
+	idleHooks      []IdleHook               // hooks to execute on idle transition
+	roles          *RoleStore               // persistent role bindings & knock schedules
+	roleReportHash map[string]string        // role name -> last reported screen signature (dedup cursor flicker)
+	WSPort         int                      // WebSocket control port (default 8080)
 
 	lastDiscoveryTick int64 // unix nano; atomic load/store only. discoveryLoop liveness indicator read by selfWatchdog.
 }
@@ -66,9 +67,10 @@ func New() *Daemon {
 		watchers:    make(map[string]*Watcher),
 		lastNotify:  make(map[string]BufferNotification),
 		lastUsed:    make(map[string]string),
-		idleHooks:   make([]IdleHook, 0),
-		roles:       NewRoleStore(),
-		WSPort:      8080, // Default port
+		idleHooks:      make([]IdleHook, 0),
+		roles:          NewRoleStore(),
+		roleReportHash: make(map[string]string),
+		WSPort:         8080, // Default port
 	}
 	if Instance() != "" {
 		// 8080 belongs to the default instance; a named instance runs

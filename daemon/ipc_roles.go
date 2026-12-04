@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -332,6 +334,29 @@ func DaemonRoleKnock(name string, force bool) (KnockOutcome, error) {
 
 const roleReportDedupWindow = 15 * time.Second
 
+func roleContentSig(n BufferNotification) string {
+	// Normalize content by trimming whitespace per line and ignoring transient
+	// prompt/status lines so cursor blink or spinner repaint does not re-trigger.
+	lines := strings.Split(n.Content, "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "> ") || strings.HasPrefix(t, "? for shortcuts") || strings.HasPrefix(t, "──") {
+			continue
+		}
+		cleaned = append(cleaned, t)
+	}
+	if len(cleaned) == 0 {
+		return n.Hash
+	}
+	// Hash up to the last 20 substantive lines.
+	if len(cleaned) > 20 {
+		cleaned = cleaned[len(cleaned)-20:]
+	}
+	sum := sha256.Sum256([]byte(strings.Join(cleaned, "\n")))
+	return hex.EncodeToString(sum[:8])
+}
+
 // ReportRole explicitly pushes a summary message from the named role to its
 // configured ReportTo target and records LastReportAt to suppress duplicate
 // idle-fallback notifications for the same turn.
@@ -366,6 +391,11 @@ func (d *Daemon) ReportRole(name, message string) (string, error) {
 		return "", err
 	}
 	_, _ = d.roles.RecordReport(name, time.Now())
+	d.mu.Lock()
+	if n, ok := d.lastNotify[role.Session]; ok && d.roleReportHash != nil {
+		d.roleReportHash[name] = roleContentSig(n)
+	}
+	d.mu.Unlock()
 	dest := targetSess
 	if targetTab != "" {
 		dest += ":" + targetTab
@@ -375,12 +405,14 @@ func (d *Daemon) ReportRole(name, message string) (string, error) {
 
 // notifyRolesOnStatus automatically pushes a fallback notification to each
 // role's ReportTo target when its bound session transitions to idle or stalled,
-// unless the role already explicitly reported within roleReportDedupWindow.
+// unless the role already explicitly reported within roleReportDedupWindow or
+// the substantive screen content has not changed since the last report.
 func (d *Daemon) notifyRolesOnStatus(n BufferNotification) {
 	if d.roles == nil {
 		return
 	}
 	now := time.Now()
+	sig := roleContentSig(n)
 	var sessionTabs []tabInfo
 	if pipePath, ok := d.resolvePipePath(n.SessionName); ok && pipePath != "" {
 		if rawTabs, err := pipe.ListTabs(pipePath); err == nil {
@@ -397,6 +429,23 @@ func (d *Daemon) notifyRolesOnStatus(n BufferNotification) {
 				continue
 			}
 		}
+		// Deduplicate cold-start settle and cursor/status flicker with identical content.
+		d.mu.Lock()
+		prevSig, seen := d.roleReportHash[r.Name]
+		if !seen {
+			if d.roleReportHash != nil {
+				d.roleReportHash[r.Name] = sig
+			}
+			d.mu.Unlock()
+			continue
+		}
+		if prevSig == sig {
+			d.mu.Unlock()
+			continue
+		}
+		d.roleReportHash[r.Name] = sig
+		d.mu.Unlock()
+
 		if !r.LastReportAt.IsZero() && now.Sub(r.LastReportAt) < roleReportDedupWindow {
 			continue
 		}
