@@ -218,3 +218,44 @@ func TestHandleRoleInvalidInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleRoleAppliesTabLabelOnSetAndBind(t *testing.T) {
+	d := newTestRoleDaemon(t)
+	d.sessions["win-1"] = `\\.\pipe\fake-win-1`
+	d.sessions["win-2"] = `\\.\pipe\fake-win-2`
+
+	type call struct{ pipePath, tab, label string }
+	var calls []call
+	origSender := roleLabelSender
+	roleLabelSender = func(pipePath, tab, label string) error {
+		calls = append(calls, call{pipePath, tab, label})
+		return nil
+	}
+	t.Cleanup(func() { roleLabelSender = origSender })
+
+	// ROLE SET with Label pushes SET_TAB_LABEL.
+	resp := d.handleRole([]string{"ROLE", "SET", encodeB64JSON(t, Role{
+		Name:    "kiseizu",
+		Label:   "規制図",
+		Session: "win-1",
+		Tab:     "0",
+	})})
+	if !strings.HasPrefix(resp, "OK|") {
+		t.Fatalf("SET failed: %q", resp)
+	}
+	if len(calls) != 1 || calls[0] != (call{`\\.\pipe\fake-win-1`, "0", "規制図"}) {
+		t.Fatalf("unexpected SET label calls: %+v", calls)
+	}
+
+	// ROLE BIND to another session/tab pushes SET_TAB_LABEL to the new target.
+	resp = d.handleRole([]string{"ROLE", "BIND", "kiseizu", encodeB64JSON(t, map[string]string{
+		"session": "win-2",
+		"tab":     "id=t_003",
+	})})
+	if !strings.HasPrefix(resp, "OK|") {
+		t.Fatalf("BIND failed: %q", resp)
+	}
+	if len(calls) != 2 || calls[1] != (call{`\\.\pipe\fake-win-2`, "id=t_003", "規制図"}) {
+		t.Fatalf("unexpected BIND label calls: %+v", calls)
+	}
+}

@@ -26,6 +26,23 @@ func (d *Daemon) applyRoleAccent(r Role) {
 	_ = pipe.SetTabAccent(pipePath, r.Tab, r.Color)
 }
 
+// roleLabelSender is a test seam for verifying SET_TAB_LABEL pushes on ROLE SET/BIND.
+var roleLabelSender = pipe.SetTabLabel
+
+// applyRoleLabel best-effort pushes the role's short label to its bound
+// Ghostty session/tab via SET_TAB_LABEL so long OSC titles do not obscure the
+// role name in the tab header. Safe no-op if unbound, no label set, or older Ghostty.
+func (d *Daemon) applyRoleLabel(r Role) {
+	if r.Session == "" || strings.TrimSpace(r.Label) == "" {
+		return
+	}
+	pipePath, ok := d.resolvePipePath(r.Session)
+	if !ok || pipePath == "" {
+		return
+	}
+	_ = roleLabelSender(pipePath, r.Tab, r.Label)
+}
+
 // handleRole dispatches ROLE|<subcommand>|... IPC requests.
 func (d *Daemon) handleRole(parts []string) string {
 	if len(parts) < 2 || parts[0] != "ROLE" {
@@ -75,6 +92,7 @@ func (d *Daemon) handleRole(parts []string) string {
 			return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
 		}
 		d.applyRoleAccent(saved)
+		d.applyRoleLabel(saved)
 		data, err := json.Marshal(saved)
 		if err != nil {
 			return fmt.Sprintf("ERR|json encode: %v\n", err)
@@ -101,6 +119,7 @@ func (d *Daemon) handleRole(parts []string) string {
 			return fmt.Sprintf("ERR|%s\n", sanitizeErr(err))
 		}
 		d.applyRoleAccent(updated)
+		d.applyRoleLabel(updated)
 		data, err := json.Marshal(updated)
 		if err != nil {
 			return fmt.Sprintf("ERR|json encode: %v\n", err)
