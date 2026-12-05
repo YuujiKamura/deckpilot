@@ -1,0 +1,149 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/YuujiKamura/deckpilot/pipe"
+)
+
+func TestParsePreviewArgs(t *testing.T) {
+	opts, err := parsePreviewArgs([]string{"ghostty-123", "--tab", "t_002", "--edge", "bottom", "--size", "420", "--page", "3", "--caption", "図面 p.3", `C:\tmp\a.pdf`})
+	if err != nil {
+		t.Fatalf("parsePreviewArgs failed: %v", err)
+	}
+	if opts.session != "ghostty-123" || opts.tab != "id=t_002" || opts.edge != "bottom" || opts.size != "420" || opts.page != 3 || opts.caption != "図面 p.3" || !opts.captionSet || opts.clear {
+		t.Fatalf("unexpected opts: %+v", opts)
+	}
+
+	// Flags after positional target + defaults
+	opts2, err := parsePreviewArgs([]string{"ghostty-123", `C:\tmp\a.png`, "--size=600"})
+	if err != nil {
+		t.Fatalf("parsePreviewArgs trailing flag failed: %v", err)
+	}
+	if opts2.edge != "right" || opts2.size != "600" || opts2.page != 1 || opts2.tab != "" {
+		t.Fatalf("unexpected opts2: %+v", opts2)
+	}
+
+	// Clear variant
+	opts3, err := parsePreviewArgs([]string{"ghostty-123", "--edge=right", "clear"})
+	if err != nil {
+		t.Fatalf("parsePreviewArgs clear failed: %v", err)
+	}
+	if !opts3.clear {
+		t.Fatalf("expected clear=true, got %+v", opts3)
+	}
+
+	// Reject bad edge, bad page, bad size
+	if _, err := parsePreviewArgs([]string{"ghostty-123", "--edge", "top", "clear"}); err == nil {
+		t.Fatal("expected error for --edge top")
+	}
+	if _, err := parsePreviewArgs([]string{"ghostty-123", "--page", "0", `C:\a.pdf`}); err == nil {
+		t.Fatal("expected error for --page 0")
+	}
+	if _, err := parsePreviewArgs([]string{"ghostty-123", "--size", "-5", `C:\a.png`}); err == nil {
+		t.Fatal("expected error for --size -5")
+	}
+}
+
+func TestNormalizeLocalPreviewPath(t *testing.T) {
+	got, err := normalizeLocalPreviewPath("/c/work/demo/page_1.png")
+	if err != nil {
+		t.Fatalf("MSYS path failed: %v", err)
+	}
+	if !strings.EqualFold(got, `C:\work\demo\page_1.png`) {
+		t.Fatalf("got %q, want C:\\work\\demo\\page_1.png", got)
+	}
+
+	for _, bad := range []string{
+		"http://example.com/a.png",
+		"https://example.com/a.png",
+		"file:///C:/a.png",
+		`\\server\share\a.png`,
+		"//server/share/a.png",
+	} {
+		if _, err := normalizeLocalPreviewPath(bad); err == nil {
+			t.Fatalf("expected rejection for %q", bad)
+		}
+	}
+}
+
+func TestPreviewCommandImagePDFAndClear(t *testing.T) {
+	tmp := t.TempDir()
+	imgFile := filepath.Join(tmp, "drawing.png")
+	pdfFile := filepath.Join(tmp, "plan.pdf")
+	renderedPNG := filepath.Join(tmp, "plan_p2.png")
+	for _, f := range []string{imgFile, pdfFile, renderedPNG} {
+		if err := os.WriteFile(f, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origDiscover := previewDiscover
+	origActive := previewActiveTab
+	origSet := previewSetTabImage
+	origClear := previewClearImage
+	origRender := previewRenderPDF
+	t.Cleanup(func() {
+		previewDiscover = origDiscover
+		previewActiveTab = origActive
+		previewSetTabImage = origSet
+		previewClearImage = origClear
+		previewRenderPDF = origRender
+	})
+
+	previewDiscover = func() ([]pipe.Session, error) {
+		return []pipe.Session{{Name: "test-sess", PipePath: `\\.\pipe\fake`, PID: 999}}, nil
+	}
+	previewActiveTab = func(pipePath string) (string, error) { return "1", nil }
+
+	var gotPipe, gotTab, gotEdge, gotSize, gotPath, gotCap string
+	previewSetTabImage = func(pipePath, tab, edge, size, imagePath, caption string) (string, error) {
+		gotPipe, gotTab, gotEdge, gotSize, gotPath, gotCap = pipePath, tab, edge, size, imagePath, caption
+		return "OK|tab_id=t_002|edge=" + edge + "|kind=image", nil
+	}
+	var cleared bool
+	previewClearImage = func(pipePath, tab, edge string) (string, error) {
+		cleared = true
+		return "OK|tab_id=t_002|edge=" + edge + "|kind=clear", nil
+	}
+	previewRenderPDF = func(pdfPath string, page int) (string, int, error) {
+		if pdfPath != pdfFile || page != 2 {
+			t.Fatalf("unexpected pdf render call: %q page=%d", pdfPath, page)
+		}
+		return renderedPNG, 5, nil
+	}
+
+	// 1) Direct image preview (defaults to active tab "1", right, 560, basename caption)
+	if err := previewCommand([]string{"test-sess", imgFile}); err != nil {
+		t.Fatalf("image preview failed: %v", err)
+	}
+	if gotPipe != `\\.\pipe\fake` || gotTab != "1" || gotEdge != "right" || gotSize != "560" || gotPath != imgFile || gotCap != "drawing.png" {
+		t.Fatalf("unexpected image call: pipe=%q tab=%q edge=%q size=%q path=%q cap=%q", gotPipe, gotTab, gotEdge, gotSize, gotPath, gotCap)
+	}
+
+	// 2) PDF preview (renders page 2 via PyMuPDF hook and auto-captions with page count)
+	if err := previewCommand([]string{"test-sess", "--page", "2", "--edge", "bottom", "--size", "480", pdfFile}); err != nil {
+		t.Fatalf("pdf preview failed: %v", err)
+	}
+	if gotPath != renderedPNG || gotEdge != "bottom" || gotSize != "480" || gotCap != "plan.pdf (p.2/5)" {
+		t.Fatalf("unexpected pdf call: path=%q edge=%q size=%q cap=%q", gotPath, gotEdge, gotSize, gotCap)
+	}
+
+	// 3) Clear
+	if err := previewCommand([]string{"test-sess", "clear"}); err != nil {
+		t.Fatalf("clear failed: %v", err)
+	}
+	if !cleared {
+		t.Fatal("expected previewClearImage to be called")
+	}
+
+	// 4) Unsupported extension rejected
+	txtFile := filepath.Join(tmp, "note.txt")
+	_ = os.WriteFile(txtFile, []byte("hi"), 0o644)
+	if err := previewCommand([]string{"test-sess", txtFile}); err == nil {
+		t.Fatal("expected unsupported extension error")
+	}
+}

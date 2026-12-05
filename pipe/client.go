@@ -559,3 +559,111 @@ func SetTabAccent(pipePath, tab, color string) error {
 	}
 	return nil
 }
+
+// ActiveTabIndex queries LIST_TABS and returns the active 0-based tab index as
+// a string (e.g. "0"). Falls back to "0" if the header cannot be parsed.
+func ActiveTabIndex(pipePath string) (string, error) {
+	client := NewClient(pipePath)
+	defer client.Close()
+	resp, err := client.SendRecv("LIST_TABS")
+	if err != nil {
+		return "0", err
+	}
+	if errMsg, ok := IsError(resp); ok {
+		return "0", fmt.Errorf("server: %s", errMsg)
+	}
+	header := firstLine(strings.TrimSpace(resp))
+	parts := strings.Split(header, "|")
+	if len(parts) >= 3 && parts[0] == "LIST_TABS" && ValidTab(parts[2]) {
+		return parts[2], nil
+	}
+	return "0", nil
+}
+
+// SetTabImage sends SET_TAB_IMAGE|<tab>|<edge>|<size>|<path_b64>[|<caption_b64>]
+// to display a local image file in the tab's right or bottom preview slot.
+func SetTabImage(pipePath, tab, edge, size, imagePath, caption string) (string, error) {
+	if tab == "" {
+		tab = "0"
+	}
+	if !ValidTab(tab) {
+		return "", fmt.Errorf("invalid tab selector %q", tab)
+	}
+	if edge != "right" && edge != "bottom" {
+		return "", fmt.Errorf("invalid edge %q (want right or bottom)", edge)
+	}
+	if size == "" {
+		size = "560"
+	}
+	if strings.ContainsAny(size, "|\r\n") {
+		return "", fmt.Errorf("invalid size %q", size)
+	}
+	pathB64 := base64.StdEncoding.EncodeToString([]byte(imagePath))
+	msg := fmt.Sprintf("SET_TAB_IMAGE|%s|%s|%s|%s", tab, edge, size, pathB64)
+	if caption != "" {
+		msg += "|" + base64.StdEncoding.EncodeToString([]byte(caption))
+	}
+	client := NewClient(pipePath)
+	defer client.Close()
+	resp, err := client.SendRecv(msg)
+	if err != nil {
+		return "", err
+	}
+	if errMsg, ok := IsError(resp); ok {
+		return "", fmt.Errorf("server: %s", errMsg)
+	}
+	return resp, nil
+}
+
+// ClearTabImage sends SET_TAB_IMAGE|<tab>|<edge>|0|clear to clear an image or
+// vector slot and restore full terminal dimensions.
+func ClearTabImage(pipePath, tab, edge string) (string, error) {
+	if tab == "" {
+		tab = "0"
+	}
+	if !ValidTab(tab) {
+		return "", fmt.Errorf("invalid tab selector %q", tab)
+	}
+	if edge != "right" && edge != "bottom" {
+		return "", fmt.Errorf("invalid edge %q (want right or bottom)", edge)
+	}
+	client := NewClient(pipePath)
+	defer client.Close()
+	resp, err := client.SendRecv(fmt.Sprintf("SET_TAB_IMAGE|%s|%s|0|clear", tab, edge))
+	if err != nil {
+		return "", err
+	}
+	if errMsg, ok := IsError(resp); ok {
+		return "", fmt.Errorf("server: %s", errMsg)
+	}
+	return resp, nil
+}
+
+// SetTabLabel sends SET_TAB_LABEL|<tab>|<label_b64|clear> to pin a short tab
+// header label in Ghostty WinUI3 that OSC 0/2 title updates cannot overwrite.
+// Pass an empty string (or "clear") to unpin and restore live OSC titles.
+func SetTabLabel(pipePath, tab, label string) error {
+	if tab == "" {
+		tab = "0"
+	}
+	if !ValidTab(tab) {
+		return fmt.Errorf("invalid tab selector %q", tab)
+	}
+	trimmed := strings.TrimSpace(label)
+	var payload string
+	if trimmed == "" || strings.EqualFold(trimmed, "clear") {
+		payload = "clear"
+	} else {
+		payload = base64.StdEncoding.EncodeToString([]byte(trimmed))
+	}
+	client := NewClient(pipePath)
+	defer client.Close()
+	resp, err := client.SendRecv(fmt.Sprintf("SET_TAB_LABEL|%s|%s", tab, payload))
+	if err != nil {
+		return err
+	}
+	if errMsg, ok := IsError(resp); ok {
+		return fmt.Errorf("server: %s", errMsg)
+	}
+	return nil
+}
