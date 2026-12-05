@@ -359,3 +359,50 @@ func TestResolveReportTargetAndRecordReport(t *testing.T) {
 		t.Fatalf("expected LastReportAt preserved=%v, got %v", now, reup.LastReportAt)
 	}
 }
+
+func TestEnsureRoleSystemPromptFile(t *testing.T) {
+	withRolesHome(t)
+	r := Role{
+		Name:        "kiseizu-chief",
+		Label:       "指揮官・スキル整理",
+		Description: "ロングラン指摘を束ねて作業役を指揮しスキルへ昇格する",
+		WorkDir:     `C:\Users\yuuji`,
+		ReportTo:    "ghostty-7816",
+		KnockPrompt: "まず _作業状況.md を確認せよ",
+	}
+	path, err := EnsureRoleSystemPromptFile(r)
+	if err != nil {
+		t.Fatalf("EnsureRoleSystemPromptFile: %v", err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read generated prompt: %v", err)
+	}
+	s := string(body)
+	for _, want := range []string{"指揮官・スキル整理", "kiseizu-chief", "deckpilot role report", "まず _作業状況.md を確認せよ"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("generated prompt missing %q:\n%s", want, s)
+		}
+	}
+
+	// Hand-edited file (without auto-generated marker) must NOT be overwritten.
+	customContent := "# Handcrafted Role Charter\nNever overwrite me.\n"
+	if err := os.WriteFile(path, []byte(customContent), 0o644); err != nil {
+		t.Fatalf("write custom prompt: %v", err)
+	}
+	path2, err := EnsureRoleSystemPromptFile(r)
+	if err != nil || path2 != path {
+		t.Fatalf("EnsureRoleSystemPromptFile second call: path=%q err=%v", path2, err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != customContent {
+		t.Fatalf("hand-edited prompt was overwritten: %q", string(got))
+	}
+
+	// Explicit SystemPromptFile bypasses auto-generation.
+	r.SystemPromptFile = `C:\custom\charter.md`
+	gotCustom, err := EnsureRoleSystemPromptFile(r)
+	if err != nil || gotCustom != `C:\custom\charter.md` {
+		t.Fatalf("explicit SystemPromptFile failed: got=%q err=%v", gotCustom, err)
+	}
+}

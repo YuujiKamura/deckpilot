@@ -68,6 +68,9 @@ Subcommands:
       --agent <CMD>        Agent profile or command (e.g. agy, claude, codex, gemini)
       --model <MODEL>      Model override for the role agent (e.g. gemini-4-neon-low, sonnet)
       --color <COLOR>      Role accent color on Ghostty tab/pane (green, amber, blue, purple, red, teal, #RRGGBB, clear)
+      --label <TEXT>       Display label for tab title / Claude session name (e.g. "規制図作成", "指揮官・スキル整理")
+      --system-prompt-file <PATH>
+                           Markdown file injected into agent system prompt on role start (default: ~/.deckpilot/roles/<name>.system.md)
       --report-to <DEST>   Report destination on stop/completion (session, session:tab, or role:<name>)
       --desc <TEXT>        Human-readable description
       --paused             Create/update role in paused state (default: enabled)
@@ -260,6 +263,18 @@ func parseRoleSetArgs(args []string) (daemon.Role, bool, error) {
 				return daemon.Role{}, false, err
 			}
 			role.Color = v
+		case "--label":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.Label = v
+		case "--system-prompt-file":
+			v, err := nextVal()
+			if err != nil {
+				return daemon.Role{}, false, err
+			}
+			role.SystemPromptFile = v
 		case "--report-to":
 			v, err := nextVal()
 			if err != nil {
@@ -401,8 +416,14 @@ func roleShow(args []string) error {
 		return printJSON(role)
 	}
 	fmt.Printf("Name:              %s\n", role.Name)
+	if role.Label != "" {
+		fmt.Printf("Label:             %s\n", role.Label)
+	}
 	if role.Description != "" {
 		fmt.Printf("Description:       %s\n", role.Description)
+	}
+	if role.SystemPromptFile != "" {
+		fmt.Printf("SystemPromptFile:  %s\n", role.SystemPromptFile)
 	}
 	fmt.Printf("Enabled:           %v\n", role.Enabled)
 	fmt.Printf("Session:           %s\n", dashIfEmpty(role.Session))
@@ -682,6 +703,51 @@ func buildRoleAgentCommand(agentName, model string) (AgentDef, string, error) {
 	return def, cmdLine, nil
 }
 
+// applyRoleIdentityToAgent injects persistent role identity flags into a
+// resolved AgentDef for role start.
+// - claude: appends --append-system-prompt-file <promptFile> and -n <displayName>
+// - agy:    appends -i <bootstrap prompt> referencing promptFile
+// - codex:  appends positional <bootstrap prompt> referencing promptFile
+func applyRoleIdentityToAgent(def AgentDef, displayName, promptFile string) (AgentDef, string) {
+	hasFlag := func(names ...string) bool {
+		for _, a := range def.Args {
+			for _, n := range names {
+				if a == n || strings.HasPrefix(a, n+"=") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	baseCmd := strings.ToLower(strings.TrimSuffix(def.Cmd, ".exe"))
+	switch baseCmd {
+	case "claude":
+		if promptFile != "" && !hasFlag("--append-system-prompt-file", "--system-prompt-file") {
+			def.Args = append(def.Args, "--append-system-prompt-file", promptFile)
+		}
+		if displayName != "" && !hasFlag("-n", "--name") {
+			def.Args = append(def.Args, "-n", displayName)
+		}
+	case "agy":
+		if promptFile != "" && !hasFlag("-i", "--prompt-interactive", "-p", "--print", "--prompt") {
+			boot := fmt.Sprintf("まず %s を読み、このセッション全体でそのロール定義に従って行動してください。読み込み後、役割と現在の状況を一言で確認して待機してください。", promptFile)
+			def.Args = append(def.Args, "-i", boot)
+		}
+	case "codex":
+		if promptFile != "" {
+			boot := fmt.Sprintf("まず %s を読み、このセッション全体でそのロール定義に従って行動してください。", promptFile)
+			def.Args = append(def.Args, boot)
+		}
+	}
+
+	cmdLine := def.Cmd
+	if len(def.Args) > 0 {
+		cmdLine = fmt.Sprintf("%s %s", def.Cmd, quoteShellArgs(def.Args))
+	}
+	return def, cmdLine
+}
+
 func roleStart(args []string) error {
 	name := ""
 	intoSession := ""
@@ -743,10 +809,19 @@ func roleStart(args []string) error {
 	if modelOverride != "" {
 		modelName = modelOverride
 	}
-	_, agentCmdLine, err := buildRoleAgentCommand(agentName, modelName)
+	agentDef, _, err := buildRoleAgentCommand(agentName, modelName)
 	if err != nil {
 		return err
 	}
+	displayName := strings.TrimSpace(role.Label)
+	if displayName == "" {
+		displayName = role.Name
+	}
+	promptFile, err := daemon.EnsureRoleSystemPromptFile(role)
+	if err != nil {
+		return fmt.Errorf("prepare system prompt for role %q: %w", name, err)
+	}
+	_, agentCmdLine := applyRoleIdentityToAgent(agentDef, displayName, promptFile)
 
 	targetSession := role.Session
 	targetTab := role.Tab
@@ -777,8 +852,18 @@ func roleStart(args []string) error {
 	// Build shell command: set window/tab title, expose role env vars so the
 	// agent always knows its role & report_to destination, cd into WorkDir, launch agent.
 	var parts []string
-	parts = append(parts, fmt.Sprintf("title [role: %s]", role.Name))
+	if strings.TrimSpace(role.Label) != "" {
+		parts = append(parts, fmt.Sprintf("title %s", strings.TrimSpace(role.Label)))
+	} else {
+		parts = append(parts, fmt.Sprintf("title [role: %s]", role.Name))
+	}
 	parts = append(parts, fmt.Sprintf("set DECKPILOT_ROLE=%s", role.Name))
+	if strings.TrimSpace(role.Label) != "" {
+		parts = append(parts, fmt.Sprintf("set DECKPILOT_ROLE_LABEL=%s", strings.TrimSpace(role.Label)))
+	}
+	if promptFile != "" {
+		parts = append(parts, fmt.Sprintf("set DECKPILOT_ROLE_PROMPT_FILE=%s", promptFile))
+	}
 	if role.ReportTo != "" {
 		parts = append(parts, fmt.Sprintf("set DECKPILOT_REPORT_TO=%s", role.ReportTo))
 	}

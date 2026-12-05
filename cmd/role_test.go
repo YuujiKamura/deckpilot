@@ -178,4 +178,28 @@ func TestBuildRoleAgentCommand(t *testing.T) {
 			t.Fatalf("got agent=%q model=%q", r.AgentCmd, r.Model)
 		}
 	})
+
+	t.Run("parse --label and --system-prompt-file", func(t *testing.T) {
+		r, _, err := parseRoleSetArgs([]string{"chief", "--label", "指揮官・スキル整理", "--system-prompt-file", `C:\roles\chief.md`})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if r.Label != "指揮官・スキル整理" || r.SystemPromptFile != `C:\roles\chief.md` {
+			t.Fatalf("got label=%q prompt=%q", r.Label, r.SystemPromptFile)
+		}
+	})
+
+	t.Run("applyRoleIdentityToAgent injects claude system prompt and name", func(t *testing.T) {
+		def, _, err := buildRoleAgentCommand("claude", "")
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		_, cmdLine := applyRoleIdentityToAgent(def, "規制図作成", `C:\Users\yuuji\.deckpilot\roles\higashi1-kiseizu.system.md`)
+		if !strings.Contains(cmdLine, "--append-system-prompt-file") || !strings.Contains(cmdLine, "higashi1-kiseizu.system.md") {
+			t.Fatalf("missing --append-system-prompt-file in %q", cmdLine)
+		}
+		if !strings.Contains(cmdLine, "-n 規制図作成") && !strings.Contains(cmdLine, `-n "規制図作成"`) {
+			t.Fatalf("missing -n label in %q", cmdLine)
+		}
+	})
 }
