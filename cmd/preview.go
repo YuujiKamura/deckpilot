@@ -14,16 +14,23 @@ import (
 )
 
 const previewUsage = `Usage: deckpilot preview <session> [options] <file_or_clear>
+       deckpilot preview <session> [options] --url <http(s)://...>
 
 Preview a local image (.png/.jpg/.jpeg/.bmp/.webp) or PDF page inside a Ghostty
-WinUI3 tab slot via SET_TAB_IMAGE.
+WinUI3 tab slot via SET_TAB_IMAGE, or a live web page (WebView2: click, scroll,
+turn slides) via SET_TAB_WEB. Use pages that need no sign-in, e.g. a Google
+Slides deck published to the web (.../pub or .../embed) or shared as "anyone
+with the link" (.../preview). Google does not allow signing in from embedded
+browsers. Close a preview with its X button or "deckpilot preview <session> clear".
 
 Options:
   --tab <T>            Target tab selector (default: active tab; index, 001, t_001, or id=t_001)
   --edge <right|bottom> Slot edge (default: right)
   --size <N|auto>      Slot width/height in DIP, capped at 55% of window (default: 560)
   --page <N>           1-based PDF page number (omit to render all pages up to 20, scrollable)
-  --caption <TEXT>     Caption header text (defaults to filename; pass --caption="" for none)
+  --caption <TEXT>     Caption header text (defaults to filename, or the URL for --url;
+                       pass --caption="" for none)
+  --url <URL>          Show this http:// or https:// page instead of a file
 `
 
 const maxPreviewPDFPages = 20
@@ -39,6 +46,8 @@ type previewOptions struct {
 	captionSet bool
 	target     string
 	clear      bool
+	url        string
+	urlSet     bool
 }
 
 // Package-level seams for deterministic unit tests.
@@ -47,6 +56,7 @@ var (
 	previewActiveTab    = pipe.ActiveTabIndex
 	previewSetTabImage  = pipe.SetTabImage
 	previewClearImage   = pipe.ClearTabImage
+	previewSetTabWeb    = pipe.SetTabWeb
 	previewRenderPDF    = renderPDFPageToPNG
 	previewRenderPDFAll = renderPDFAllPagesToPNG
 	previewPythonBinary = resolvePyMuPDFPython
@@ -136,6 +146,16 @@ func parsePreviewArgs(args []string) (previewOptions, error) {
 		case strings.HasPrefix(arg, "--caption="):
 			opts.caption = strings.TrimPrefix(arg, "--caption=")
 			opts.captionSet = true
+		case arg == "--url":
+			if i+1 >= len(rest) {
+				return opts, fmt.Errorf("--url requires an http:// or https:// URL")
+			}
+			i++
+			opts.url = strings.TrimSpace(rest[i])
+			opts.urlSet = true
+		case strings.HasPrefix(arg, "--url="):
+			opts.url = strings.TrimSpace(strings.TrimPrefix(arg, "--url="))
+			opts.urlSet = true
 		case arg == "--":
 			positionals = append(positionals, rest[i+1:]...)
 			i = len(rest)
@@ -146,7 +166,17 @@ func parsePreviewArgs(args []string) (previewOptions, error) {
 		}
 	}
 
-	if len(positionals) != 1 {
+	if opts.urlSet {
+		if len(positionals) != 0 {
+			return opts, fmt.Errorf("--url cannot be combined with a <file_or_clear> argument")
+		}
+		if opts.pageSet {
+			return opts, fmt.Errorf("--page only applies to PDF files, not --url")
+		}
+		if err := pipe.ValidateWebURL(opts.url); err != nil {
+			return opts, err
+		}
+	} else if len(positionals) != 1 {
 		return opts, fmt.Errorf("expected exactly one <file_or_clear> argument, got %d", len(positionals))
 	}
 
@@ -173,6 +203,12 @@ func parsePreviewArgs(args []string) (previewOptions, error) {
 			sel = "id=" + strings.TrimPrefix(sel, "display=")
 		}
 		opts.tab = sel
+	}
+
+	if opts.urlSet {
+		opts.target = opts.url
+		opts.clear = opts.size == "0"
+		return opts, nil
 	}
 
 	opts.target = strings.TrimSpace(positionals[0])
@@ -211,6 +247,15 @@ func previewCommand(args []string) error {
 			return err
 		}
 		fmt.Printf("preview: cleared %s tab=%s edge=%s (%s)\n", opts.session, tab, opts.edge, resp)
+		return nil
+	}
+
+	if opts.urlSet {
+		resp, err := previewSetTabWeb(pipePath, tab, opts.edge, opts.size, opts.url, opts.caption)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("preview: %s tab=%s edge=%s size=%s url=%s (%s)\n", opts.session, tab, opts.edge, opts.size, opts.url, resp)
 		return nil
 	}
 

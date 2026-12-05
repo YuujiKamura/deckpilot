@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -600,6 +601,74 @@ func SetTabImage(pipePath, tab, edge, size, imagePath, caption string) (string, 
 	}
 	pathB64 := base64.StdEncoding.EncodeToString([]byte(imagePath))
 	msg := fmt.Sprintf("SET_TAB_IMAGE|%s|%s|%s|%s", tab, edge, size, pathB64)
+	if caption != "" {
+		msg += "|" + base64.StdEncoding.EncodeToString([]byte(caption))
+	}
+	client := NewClient(pipePath)
+	defer client.Close()
+	resp, err := client.SendRecv(msg)
+	if err != nil {
+		return "", err
+	}
+	if errMsg, ok := IsError(resp); ok {
+		return "", fmt.Errorf("server: %s", errMsg)
+	}
+	return resp, nil
+}
+
+// ValidateWebURL accepts only absolute http:// or https:// URLs with a host and
+// no user info, the same rule Ghostty applies to SET_TAB_WEB.
+func ValidateWebURL(raw string) error {
+	if raw == "" {
+		return fmt.Errorf("url cannot be empty")
+	}
+	if len(raw) > 4096 {
+		return fmt.Errorf("url too long (%d bytes, max 4096)", len(raw))
+	}
+	for _, c := range []byte(raw) {
+		if c <= 0x20 || c >= 0x7f || strings.IndexByte("\"'<>\\`|", c) >= 0 {
+			return fmt.Errorf("url must be printable ASCII without spaces, quotes, <, >, \\, ` or | (percent-encode them): %q", raw)
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid url %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("only http:// and https:// URLs can be previewed, got %q", raw)
+	}
+	if u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("url needs a host: %q", raw)
+	}
+	if u.User != nil {
+		return fmt.Errorf("url must not contain user info: %q", raw)
+	}
+	return nil
+}
+
+// SetTabWeb sends SET_TAB_WEB|<tab>|<edge>|<size>|<url_b64>[|<caption_b64>]
+// to show a live web page (WebView2) in the tab's right or bottom preview slot.
+func SetTabWeb(pipePath, tab, edge, size, webURL, caption string) (string, error) {
+	if tab == "" {
+		tab = "0"
+	}
+	if !ValidTab(tab) {
+		return "", fmt.Errorf("invalid tab selector %q", tab)
+	}
+	if edge != "right" && edge != "bottom" {
+		return "", fmt.Errorf("invalid edge %q (want right or bottom)", edge)
+	}
+	if size == "" {
+		size = "560"
+	}
+	if strings.ContainsAny(size, "|\r\n") {
+		return "", fmt.Errorf("invalid size %q", size)
+	}
+	if err := ValidateWebURL(webURL); err != nil {
+		return "", err
+	}
+	msg := fmt.Sprintf("SET_TAB_WEB|%s|%s|%s|%s", tab, edge, size, base64.StdEncoding.EncodeToString([]byte(webURL)))
 	if caption != "" {
 		msg += "|" + base64.StdEncoding.EncodeToString([]byte(caption))
 	}
