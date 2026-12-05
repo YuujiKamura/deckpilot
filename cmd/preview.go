@@ -22,9 +22,11 @@ Options:
   --tab <T>            Target tab selector (default: active tab; index, 001, t_001, or id=t_001)
   --edge <right|bottom> Slot edge (default: right)
   --size <N|auto>      Slot width/height in DIP, capped at 55% of window (default: 560)
-  --page <N>           1-based PDF page number when previewing a .pdf (default: 1)
+  --page <N>           1-based PDF page number (omit to render all pages up to 20, scrollable)
   --caption <TEXT>     Caption header text (defaults to filename; pass --caption="" for none)
 `
+
+const maxPreviewPDFPages = 20
 
 type previewOptions struct {
 	session    string
@@ -32,6 +34,7 @@ type previewOptions struct {
 	edge       string
 	size       string
 	page       int
+	pageSet    bool
 	caption    string
 	captionSet bool
 	target     string
@@ -45,6 +48,7 @@ var (
 	previewSetTabImage  = pipe.SetTabImage
 	previewClearImage   = pipe.ClearTabImage
 	previewRenderPDF    = renderPDFPageToPNG
+	previewRenderPDFAll = renderPDFAllPagesToPNG
 	previewPythonBinary = resolvePyMuPDFPython
 )
 
@@ -113,6 +117,7 @@ func parsePreviewArgs(args []string) (previewOptions, error) {
 				return opts, fmt.Errorf("invalid --page %q (must be >= 1)", rest[i])
 			}
 			opts.page = n
+			opts.pageSet = true
 		case strings.HasPrefix(arg, "--page="):
 			raw := strings.TrimPrefix(arg, "--page=")
 			n, err := strconv.Atoi(raw)
@@ -120,6 +125,7 @@ func parsePreviewArgs(args []string) (previewOptions, error) {
 				return opts, fmt.Errorf("invalid --page %q (must be >= 1)", raw)
 			}
 			opts.page = n
+			opts.pageSet = true
 		case arg == "--caption":
 			if i+1 >= len(rest) {
 				return opts, fmt.Errorf("--caption requires text")
@@ -231,16 +237,36 @@ func previewCommand(args []string) error {
 			caption = base
 		}
 	case ".pdf":
-		renderedPNG, totalPages, err := previewRenderPDF(absPath, opts.page)
-		if err != nil {
-			return fmt.Errorf("render pdf page %d: %w", opts.page, err)
-		}
-		imagePath = renderedPNG
-		if !opts.captionSet {
-			if totalPages > 0 {
-				caption = fmt.Sprintf("%s (p.%d/%d)", base, opts.page, totalPages)
-			} else {
-				caption = fmt.Sprintf("%s (p.%d)", base, opts.page)
+		if opts.pageSet {
+			renderedPNG, totalPages, err := previewRenderPDF(absPath, opts.page)
+			if err != nil {
+				return fmt.Errorf("render pdf page %d: %w", opts.page, err)
+			}
+			imagePath = renderedPNG
+			if !opts.captionSet {
+				if totalPages > 0 {
+					caption = fmt.Sprintf("%s (p.%d/%d)", base, opts.page, totalPages)
+				} else {
+					caption = fmt.Sprintf("%s (p.%d)", base, opts.page)
+				}
+			}
+		} else {
+			renderedPNGs, totalPages, err := previewRenderPDFAll(absPath, maxPreviewPDFPages)
+			if err != nil {
+				return fmt.Errorf("render pdf pages: %w", err)
+			}
+			if len(renderedPNGs) == 0 {
+				return fmt.Errorf("pdf rendered 0 pages: %s", absPath)
+			}
+			imagePath = strings.Join(renderedPNGs, "\n")
+			if !opts.captionSet {
+				if len(renderedPNGs) == 1 {
+					caption = base
+				} else if totalPages > len(renderedPNGs) {
+					caption = fmt.Sprintf("%s (%d/%d pages)", base, len(renderedPNGs), totalPages)
+				} else {
+					caption = fmt.Sprintf("%s (%d pages)", base, len(renderedPNGs))
+				}
 			}
 		}
 	default:
@@ -251,7 +277,12 @@ func previewCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("preview: %s tab=%s edge=%s size=%s image=%s (%s)\n", opts.session, tab, opts.edge, opts.size, imagePath, resp)
+	pageCount := strings.Count(imagePath, "\n") + 1
+	if pageCount > 1 {
+		fmt.Printf("preview: %s tab=%s edge=%s size=%s pages=%d (%s)\n", opts.session, tab, opts.edge, opts.size, pageCount, resp)
+	} else {
+		fmt.Printf("preview: %s tab=%s edge=%s size=%s image=%s (%s)\n", opts.session, tab, opts.edge, opts.size, imagePath, resp)
+	}
 	return nil
 }
 
@@ -390,6 +421,93 @@ func renderPDFPageToPNG(pdfPath string, page int) (string, int, error) {
 		return "", 0, fmt.Errorf("rendered png missing: %w", err)
 	}
 	return outPNG, totalPages, nil
+}
+
+const pdfRenderAllScript = `
+import os
+import sys
+import fitz
+
+pdf_path = sys.argv[1]
+out_dir = sys.argv[2]
+prefix = sys.argv[3]
+max_pages = int(sys.argv[4])
+
+doc = fitz.open(pdf_path)
+total = len(doc)
+if total == 0:
+    sys.stderr.write("pdf has 0 pages\n")
+    sys.exit(2)
+
+count = min(total, max_pages)
+paths = []
+for idx in range(count):
+    page = doc[idx]
+    rect = page.rect
+    max_dim = max(rect.width, rect.height, 1.0)
+    scale = min(2.0, 2200.0 / max_dim)
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    out_png = os.path.join(out_dir, f"{prefix}_p{idx + 1}.png")
+    pix.save(out_png)
+    paths.append(out_png)
+
+print(f"OK|{total}|{len(paths)}")
+for p in paths:
+    print(p)
+`
+
+func renderPDFAllPagesToPNG(pdfPath string, maxPages int) ([]string, int, error) {
+	if maxPages < 1 {
+		maxPages = maxPreviewPDFPages
+	}
+	outDir := filepath.Join(os.TempDir(), "deckpilot-preview")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, 0, fmt.Errorf("create temp preview dir: %w", err)
+	}
+	sweepOldPreviews(outDir, 24*time.Hour)
+
+	stem := strings.TrimSuffix(filepath.Base(pdfPath), filepath.Ext(pdfPath))
+	prefix := fmt.Sprintf("%s_%d", sanitizeFileStem(stem), time.Now().UnixNano())
+
+	pyExe := previewPythonBinary()
+	cmd := exec.Command(pyExe, "-c", pdfRenderAllScript, pdfPath, outDir, prefix, strconv.Itoa(maxPages))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		errText := strings.TrimSpace(stderr.String())
+		if errText == "" {
+			errText = err.Error()
+		}
+		return nil, 0, fmt.Errorf("pymupdf (%s): %s", pyExe, errText)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) < 2 {
+		return nil, 0, fmt.Errorf("pymupdf returned unexpected output: %q", stdout.String())
+	}
+	header := strings.TrimSpace(lines[0])
+	parts := strings.Split(header, "|")
+	if len(parts) < 3 || parts[0] != "OK" {
+		return nil, 0, fmt.Errorf("pymupdf returned invalid header: %q", header)
+	}
+	totalPages, _ := strconv.Atoi(parts[1])
+
+	var outPaths []string
+	for _, raw := range lines[1:] {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if _, err := os.Stat(p); err != nil {
+			return nil, 0, fmt.Errorf("rendered png missing: %s (%w)", p, err)
+		}
+		outPaths = append(outPaths, p)
+	}
+	if len(outPaths) == 0 {
+		return nil, 0, fmt.Errorf("pymupdf produced 0 rendered pages")
+	}
+	return outPaths, totalPages, nil
 }
 
 func sanitizeFileStem(s string) string {

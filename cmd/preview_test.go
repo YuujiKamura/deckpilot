@@ -14,16 +14,16 @@ func TestParsePreviewArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parsePreviewArgs failed: %v", err)
 	}
-	if opts.session != "ghostty-123" || opts.tab != "id=t_002" || opts.edge != "bottom" || opts.size != "420" || opts.page != 3 || opts.caption != "図面 p.3" || !opts.captionSet || opts.clear {
+	if opts.session != "ghostty-123" || opts.tab != "id=t_002" || opts.edge != "bottom" || opts.size != "420" || opts.page != 3 || !opts.pageSet || opts.caption != "図面 p.3" || !opts.captionSet || opts.clear {
 		t.Fatalf("unexpected opts: %+v", opts)
 	}
 
-	// Flags after positional target + defaults
+	// Flags after positional target + defaults (--page omitted => pageSet=false)
 	opts2, err := parsePreviewArgs([]string{"ghostty-123", `C:\tmp\a.png`, "--size=600"})
 	if err != nil {
 		t.Fatalf("parsePreviewArgs trailing flag failed: %v", err)
 	}
-	if opts2.edge != "right" || opts2.size != "600" || opts2.page != 1 || opts2.tab != "" {
+	if opts2.edge != "right" || opts2.size != "600" || opts2.page != 1 || opts2.pageSet || opts2.tab != "" {
 		t.Fatalf("unexpected opts2: %+v", opts2)
 	}
 
@@ -75,7 +75,9 @@ func TestPreviewCommandImagePDFAndClear(t *testing.T) {
 	imgFile := filepath.Join(tmp, "drawing.png")
 	pdfFile := filepath.Join(tmp, "plan.pdf")
 	renderedPNG := filepath.Join(tmp, "plan_p2.png")
-	for _, f := range []string{imgFile, pdfFile, renderedPNG} {
+	renderedP1 := filepath.Join(tmp, "plan_all_p1.png")
+	renderedP2 := filepath.Join(tmp, "plan_all_p2.png")
+	for _, f := range []string{imgFile, pdfFile, renderedPNG, renderedP1, renderedP2} {
 		if err := os.WriteFile(f, []byte("stub"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -86,12 +88,14 @@ func TestPreviewCommandImagePDFAndClear(t *testing.T) {
 	origSet := previewSetTabImage
 	origClear := previewClearImage
 	origRender := previewRenderPDF
+	origRenderAll := previewRenderPDFAll
 	t.Cleanup(func() {
 		previewDiscover = origDiscover
 		previewActiveTab = origActive
 		previewSetTabImage = origSet
 		previewClearImage = origClear
 		previewRenderPDF = origRender
+		previewRenderPDFAll = origRenderAll
 	})
 
 	previewDiscover = func() ([]pipe.Session, error) {
@@ -115,6 +119,12 @@ func TestPreviewCommandImagePDFAndClear(t *testing.T) {
 		}
 		return renderedPNG, 5, nil
 	}
+	previewRenderPDFAll = func(pdfPath string, maxPages int) ([]string, int, error) {
+		if pdfPath != pdfFile || maxPages != maxPreviewPDFPages {
+			t.Fatalf("unexpected pdf all-pages call: %q max=%d", pdfPath, maxPages)
+		}
+		return []string{renderedP1, renderedP2}, 2, nil
+	}
 
 	// 1) Direct image preview (defaults to active tab "1", right, 560, basename caption)
 	if err := previewCommand([]string{"test-sess", imgFile}); err != nil {
@@ -124,12 +134,21 @@ func TestPreviewCommandImagePDFAndClear(t *testing.T) {
 		t.Fatalf("unexpected image call: pipe=%q tab=%q edge=%q size=%q path=%q cap=%q", gotPipe, gotTab, gotEdge, gotSize, gotPath, gotCap)
 	}
 
-	// 2) PDF preview (renders page 2 via PyMuPDF hook and auto-captions with page count)
+	// 2a) PDF preview with explicit --page 2 (single page)
 	if err := previewCommand([]string{"test-sess", "--page", "2", "--edge", "bottom", "--size", "480", pdfFile}); err != nil {
 		t.Fatalf("pdf preview failed: %v", err)
 	}
 	if gotPath != renderedPNG || gotEdge != "bottom" || gotSize != "480" || gotCap != "plan.pdf (p.2/5)" {
 		t.Fatalf("unexpected pdf call: path=%q edge=%q size=%q cap=%q", gotPath, gotEdge, gotSize, gotCap)
+	}
+
+	// 2b) PDF preview without --page renders all pages joined by '\n'
+	if err := previewCommand([]string{"test-sess", pdfFile}); err != nil {
+		t.Fatalf("pdf all-pages preview failed: %v", err)
+	}
+	wantAll := renderedP1 + "\n" + renderedP2
+	if gotPath != wantAll || gotEdge != "right" || gotSize != "560" || gotCap != "plan.pdf (2 pages)" {
+		t.Fatalf("unexpected pdf all-pages call: path=%q edge=%q size=%q cap=%q", gotPath, gotEdge, gotSize, gotCap)
 	}
 
 	// 3) Clear
