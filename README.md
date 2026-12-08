@@ -8,6 +8,25 @@ A CLI tool for programmatic control of AI agents (Claude Code, Codex, Gemini) ru
 - Go 1.21+
 - Windows 10/11
 
+## Web preview controls
+
+Use `deckpilot web <session> [--tab T] [--edge right|bottom]` with a
+Ghostty web preview that advertises `tab_web_cdp`. Without a tab selector,
+the command uses the active tab. The default edge is `right`.
+
+| Subcommand | Arguments |
+| --- | --- |
+| `shot` | `out.png` |
+| `drag` | `x1 y1 x2 y2 [--steps 10]` |
+| `click` | `x y [--right] [--count 2]` |
+| `key` | `name [--ctrl] [--shift] [--alt]` |
+| `type` | `text` |
+| `cdp` | `method json` |
+
+Mouse coordinates are CSS pixels relative to the preview viewport. They
+match the PNG pixels at device scale factor 1. The `shot` command prints
+both dimensions so you can convert PNG positions when the sizes differ.
+
 ## Installation
 
 ```bash

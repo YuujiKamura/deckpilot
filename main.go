@@ -62,6 +62,8 @@ func main() {
 		cmd.Tab(os.Args[2:])
 	case "preview":
 		cmd.Preview(os.Args[2:])
+	case "web":
+		cmd.Web(os.Args[2:])
 	case "launch":
 		cmd.Launch(os.Args[2:])
 	case "watch":
@@ -100,6 +102,7 @@ Commands:
   prune            <dead-session>                 Remove tracking for a dead session (does not kill Ghostty)
   tab              new <session> | close <session> <tab>  Create or close a tab
   preview          <session> [--tab T] [--edge right|bottom] [--size 560] [--page 1] [--caption TEXT] <file|clear>
+  web              <session> [--tab T] [--edge right|bottom] <shot|drag|click|key|type|cdp> ...
                                                   Preview a local image or PDF page inside a Ghostty tab slot
   launch           <agent> <prompt...> [--cwd D] [--into session]  Start agent and wait for idle (use --no-wait to return early)
                    [--no-wait] [--wait-timeout D] [--wait-tail N]
@@ -125,7 +128,7 @@ Commands:
 Run 'deckpilot help' for this message.
 `)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command: %s\n\nAvailable commands: send, show, list, ls, prune, tab, preview, launch, watch, hang-detect, auto-approvals, approve, notify, wait-idle, status, cleanup, conduct, models, model, router, role, shutdown\nRun 'deckpilot help' for usage.\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\nAvailable commands: send, show, list, ls, prune, tab, preview, web, launch, watch, hang-detect, auto-approvals, approve, notify, wait-idle, status, cleanup, conduct, models, model, router, role, shutdown\nRun 'deckpilot help' for usage.\n", os.Args[1])
 		os.Exit(1)
 	}
 }
