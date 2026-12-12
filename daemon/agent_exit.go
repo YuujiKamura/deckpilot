@@ -45,3 +45,31 @@ func hasLaunchMetadata(session string) bool {
 	}
 	return meta.SessionName == session && meta.Agent != "" && meta.AgentStarted
 }
+
+// isLaunchedCodex identifies launch-managed Codex even when an overlay hides
+// its normal footer. Never apply this to the initial shell command.
+func isLaunchedCodex(session string) bool {
+	home, err := daemonUserHome()
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(home, ".deckpilot", "launch-meta", strings.NewReplacer("/", "_", `\`, "_", ":", "_").Replace(session)+".json")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var meta struct {
+		SessionName  string `json:"session_name"`
+		Agent        string `json:"agent"`
+		AgentStarted bool   `json:"agent_started"`
+	}
+	if json.Unmarshal(body, &meta) != nil || meta.SessionName != session || !meta.AgentStarted {
+		return false
+	}
+	fields := strings.Fields(meta.Agent)
+	if len(fields) == 0 {
+		return false
+	}
+	name := strings.ToLower(filepath.Base(strings.ReplaceAll(strings.Trim(fields[0], `"`), `\`, "/")))
+	return name == "codex" || name == "codex.exe" || name == "codex.cmd"
+}

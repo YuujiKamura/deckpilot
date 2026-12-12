@@ -212,7 +212,7 @@ func LaunchWithError(args []string) (retErr error) {
 	}
 
 	if !parsed.SharedCwd {
-		isolatedCwd, isolated, err := maybeCreateLaunchWorktree(cwd, agentName)
+		isolatedCwd, isolated, err := maybeCreateLaunchWorktree(cwd, agent.Cmd)
 		if err != nil {
 			return fmt.Errorf("worktree isolation: %w", err)
 		}
@@ -480,7 +480,7 @@ func maybeCreateLaunchWorktree(cwd, agentName string) (string, bool, error) {
 	}
 
 	worktreePath := filepath.Join(worktreeRoot, fmt.Sprintf("%s-%s-%d",
-		filepath.Base(repoRoot), agentName, time.Now().UnixNano()))
+		filepath.Base(repoRoot), launchExecutableName(agentName), time.Now().UnixNano()))
 	cmd := exec.Command("git", "-C", repoRoot, "worktree", "add", "--detach", worktreePath, "HEAD")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return cwd, false, fmt.Errorf("git worktree add: %w: %s", err, strings.TrimSpace(string(out)))
@@ -491,6 +491,17 @@ func maybeCreateLaunchWorktree(cwd, agentName string) (string, bool, error) {
 		launchCwd = worktreePath
 	}
 	return launchCwd, true, nil
+}
+
+// launchExecutableName keeps command arguments and paths out of worktree names.
+func launchExecutableName(command string) string {
+	name := filepath.Base(strings.ReplaceAll(strings.Trim(command, `"`), `\`, "/"))
+	name = regexp.MustCompile(`[^A-Za-z0-9._-]+`).ReplaceAllString(name, "-")
+	name = strings.Trim(name, ".-")
+	if name == "" {
+		return "agent"
+	}
+	return name
 }
 
 func gitOutput(cwd string, args ...string) (string, error) {

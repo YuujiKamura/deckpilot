@@ -77,7 +77,7 @@ func (d *Daemon) handleSendTab(parts []string) string {
 		}
 	}
 
-	tailFn := func() (string, error) { return pipe.TailTab(pipePath, 40, routingTarget) }
+	tailFn := func() (string, error) { return pipe.TailTab(pipePath, 120, routingTarget) }
 	enter := func() error {
 		_, err := pipe.SendRawTab(pipePath, []byte("\r"), routingTarget)
 		return err
@@ -111,7 +111,19 @@ func (d *Daemon) handleSendTab(parts []string) string {
 	if err := enter(); err != nil {
 		return fmt.Sprintf("ERR|submit enter: %s\n", sanitizeErr(err))
 	}
-	result := ConfirmSubmit(tailFn, preEnterHash, 2*time.Second, 200*time.Millisecond)
+	result := SubmitResult{}
+	if codexScreen(baseline) {
+		var submitErr error
+		result, submitErr = submitCodex(tailFn, enter, baseline, msg, 2*time.Second, 200*time.Millisecond)
+		if submitErr != nil {
+			return fmt.Sprintf("ERR|submit retry: %s\n", sanitizeErr(submitErr))
+		}
+		if result.Status != SubmitOKCleared {
+			return fmt.Sprintf("ERR|codex_submit_not_confirmed|tab=%s|%s|%dms\n", idx, result.Status, result.ElapsedMs)
+		}
+	} else {
+		result = ConfirmSubmit(tailFn, preEnterHash, 2*time.Second, 200*time.Millisecond)
+	}
 	if strings.HasPrefix(msg, "/") {
 		time.Sleep(500 * time.Millisecond)
 		_ = enter()
