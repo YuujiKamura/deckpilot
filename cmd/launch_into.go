@@ -54,8 +54,15 @@ func launchInto(parsed LaunchArgs, agent AgentDef) error {
 	send := func(msg string) (string, error) { return launchTabSend(parsed.Into, msg, caller, tab) }
 	hash := func() (string, error) { b, _, e := show(parsed.Into, "buffer", caller); return daemon.BufHash(b), e }
 	launchCmd := fmt.Sprintf("cmd /k \"cd /d %s && %s %s\"", quoteShellArg(cwd), agent.Cmd, quoteShellArgs(agent.Args))
+	launchedAt := deckpilotNow()
 	if _, err := sendWithSubmitRetry(send, hash, launchCmd, 3, 2*time.Second); err != nil {
 		return fmt.Errorf("send launch command to %s: %w", tab, err)
+	}
+	if err := WriteLaunchMeta(LaunchMeta{
+		SessionName: parsed.Into, TabID: fields[1], Agent: parsed.AgentName,
+		Cwd: cwd, LaunchedAt: launchedAt, Redacted: true, AgentStarted: true,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "tab launch metadata: %v\n", err)
 	}
 	diagnostics, err := waitForReadyUsing(parsed.Into, agent, parsed.ReadyTimeout, show, true)
 	if err != nil {

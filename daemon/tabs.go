@@ -172,7 +172,18 @@ type oneShotTabs struct {
 	name, path string
 }
 
-func (o oneShotTabs) ListTabs() (string, error) { return o.d.listTabs(o.name, o.path) }
+// AuditTabs reads tab states when LIST omitted them, including single-tab windows.
+// It runs outside the daemon, so there is no tab-list log to record into.
+func AuditTabs(path string) ([]tabInfo, error) {
+	return readTabStates(oneShotTabs{path: path})
+}
+
+func (o oneShotTabs) ListTabs() (string, error) {
+	if o.d == nil {
+		return pipe.ListTabs(o.path)
+	}
+	return o.d.listTabs(o.name, o.path)
+}
 func (o oneShotTabs) TailTab(lines int, tab string) (string, error) {
 	return pipe.TailTab(o.path, lines, tab)
 }
